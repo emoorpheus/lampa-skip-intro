@@ -63,6 +63,7 @@
     var Journal = {
         _list: null,
         _timer: null,
+        _flushBound: false,
 
         list: function () {
             if (this._list) return this._list;
@@ -100,7 +101,22 @@
         },
 
         save: function () {
+            if (this._timer) { clearTimeout(this._timer); this._timer = null; }
             try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(this.list())); } catch (e) {}
+        },
+
+        // Немедленно сбрасываем буфер при сворачивании/закрытии вкладки, чтобы не потерять последние 3 с лога
+        bindFlush: function () {
+            if (this._flushBound) return;
+            this._flushBound = true;
+            var self = this;
+            function flush() { if (self._timer) self.save(); }
+            try { window.addEventListener('pagehide', flush); } catch (e) {}
+            try {
+                document.addEventListener('visibilitychange', function () {
+                    if (document.visibilityState === 'hidden') flush();
+                });
+            } catch (e) {}
         },
 
         last: function (n) {
@@ -187,6 +203,7 @@
             add({ name: 'skip_intro_type_recap', type: 'trigger', default: true }, { name: tr('set_type_recap') });
             add({ name: 'skip_intro_type_credits', type: 'trigger', default: true }, { name: tr('set_type_credits') });
             add({ name: 'skip_intro_type_preview', type: 'trigger', default: false }, { name: tr('set_type_preview') });
+            add({ name: 'skip_intro_type_ad', type: 'trigger', default: true }, { name: tr('set_type_ad') });
             add({ name: 'skip_intro_movies', type: 'trigger', default: true },
                 { name: tr('set_movies'), description: tr('set_movies_d') });
             add({ name: 'skip_intro_button_timeout', type: 'select', default: '10',
@@ -525,7 +542,7 @@
     var Smart = {
         _key: 'skip_intro_smart',
         _all: function () { return storageObject(this._key); },
-        _save: function (all) { storageSet(this._key, JSON.stringify(all)); },
+        _save: function (all) { storageSet(this._key, all); },
         hasSkipped: function (tmdb, type) {
             return this._all()[tmdb + '_' + type] === true;
         },

@@ -50,6 +50,7 @@
             this._inited = true;
             var self = this;
             Settings.init();
+            Journal.bindFlush();
             Keys.bind();
             Menu.initCard();
             Sync.init();
@@ -183,7 +184,7 @@
             var imdb = card.imdb_id || (card.external_ids && card.external_ids.imdb_id) || null;
             var ctx = {
                 tmdb: tmdb,
-                imdb: typeof imdb === 'string' && /^tt\d{7,8}$/.test(imdb) ? imdb : null,
+                imdb: typeof imdb === 'string' && IMDB_RE.test(imdb) ? imdb : null,
                 season: se.season,
                 episode: se.episode,
                 movie: false,
@@ -231,7 +232,7 @@
                 setTimeout(function () { finish(null); }, IMDB_WAIT);
                 try {
                     api.external_imdb_id({ type: type, id: ctx.tmdb }, function (id) {
-                        id = typeof id === 'string' && /^tt\d{7,8}$/.test(id) ? id : null;
+                        id = typeof id === 'string' && IMDB_RE.test(id) ? id : null;
                         self._imdb[key] = id;
                         finish(id);
                     });
@@ -344,7 +345,7 @@
             records = Logic.withoutFirstRecap(records, ctx).records;
             var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, Settings.confidence());
             var segs = c.segments.filter(function (s) { return !Logic.isHeuristic(s); });
-            segs = Logic.applyShift(segs, 0, Series.get(ctx.tmdb).shift, false);
+            segs = Logic.applyShift(segs, guessDur || 0, Series.get(ctx.tmdb).shift, !!(guessDur && Settings.autoShift()));
             return guessDur > 0 ? segs.filter(function (s) { return Logic.plausible(s, guessDur); }) : segs;
         },
 
@@ -964,6 +965,20 @@
         },
 
         // ---------- Для меню ----------
+        clearMemory: function (tmdb) {
+            if (!tmdb) {
+                this._prefetched = {};
+                this._imdb = {};
+                return;
+            }
+            var id = String(tmdb), p1 = CACHE_PREFIX + id + '_s', p2 = CACHE_PREFIX + 'm' + id;
+            for (var k in this._prefetched) {
+                if (this._prefetched.hasOwnProperty(k) && (k.indexOf(p1) === 0 || k === p2)) delete this._prefetched[k];
+            }
+            delete this._imdb['tv' + id];
+            delete this._imdb['movie' + id];
+        },
+
         reload: function () {
             if (!this._ctx || !this._data || (this._idle && this._idle !== 'series')) return;
             this._session++;

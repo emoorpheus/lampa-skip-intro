@@ -1120,4 +1120,77 @@ test('запись плагина в списке расширений Lampa: и
     env.L.Storage.set = orig;
 });
 
+test('безопасность Torr.auth: Basic-авторизация только на точный origin/подпуть TorrServer, не на чужой хост с подстрокой', () => {
+    const env = setup();
+    env.setStorage('torrserver_auth', 'true');
+    env.setStorage('torrserver_url', 'https://torr.example:8090');
+    env.setStorage('torrserver_login', 'u');
+    env.setStorage('torrserver_password', 'p');
+    assert.ok(/^Basic /.test(env.S.Torr.auth('https://torr.example:8090')));
+    assert.ok(/^Basic /.test(env.S.Torr.auth('https://torr.example:8090/ts')));
+    assert.strictEqual(env.S.Torr.auth('https://torr.example:8090.evil.example'), null);
+    assert.strictEqual(env.S.Torr.auth('https://evil.example/torr.example:8090'), null);
+    assert.strictEqual(env.S.Torr.auth('http://torr.example:8090'), null, 'не отправляем пароль по HTTP при настроенном HTTPS');
+});
+
+test('BackGuard: после отмены по клавише Back _armed автоматически снимается через BACK_SWALLOW_MS без popstate', async () => {
+    const env = gotEnv();
+    let calls = 0;
+    env.L.Activity.call = () => { calls++; };
+    env.S.BackGuard.arm();
+    assert.strictEqual(env.S.BackGuard._armed, true);
+    env.S.BackGuard.release(true);
+    assert.strictEqual(env.S.BackGuard._armed, true, 'в течение 1 с держим защиту от двойного Back');
+    await env.advance(1100);
+    assert.strictEqual(env.S.BackGuard._armed, false, 'через 1 с автоматически восстановилось');
+    assert.strictEqual(calls, 2, 'arm + _restore');
+});
+
+test('настройка skip_intro_type_ad: отключает пропуск рекламы от источника видео, заставка остаётся', async () => {
+    const segs = { segments: { skip: [{ start: 10, end: 90 }], ad: [{ start: 0, end: 8 }] } };
+    const env = gotEnv({ settings: { skip_intro_auto: 'true', skip_intro_type_ad: 'false' } });
+    play(env, [ep(1), ep(2)], 0, { data: segs });
+    await env.advance(300); env.T.loaded(1500); await env.advance(300);
+    env.T.tick(2);
+    await env.advance(250);
+    assert.strictEqual(env.T.video().currentTime, 2, 'реклама выключена — не пропускается');
+    env.T.tick(12);
+    await env.advance(250);
+    assert.strictEqual(env.T.video().currentTime, 90, 'заставка включена — пропускается');
+});
+
+test('IMDb ID из 9 цифр (tt123456789) принимается и передаётся в IntroDB/IntroHater', async () => {
+    const env = setup();
+    const card = Object.assign({}, GOT, { imdb_id: 'tt123456789' });
+    tidb(env, {});
+    introdb(env, {});
+    introhater(env, {});
+    play(env, [ep(1)], 0, { card });
+    await env.advance(300); env.T.loaded(3600); await env.advance(500);
+    assert.strictEqual(env.S.Controller._ctx.imdb, 'tt123456789');
+    assert.ok(env.requests('introhater.com').some((r) => r.url.indexOf('tt123456789:1:1') !== -1));
+});
+
+test('Controller.clearMemory и лимит кэша sharedFfp', async () => {
+    const env = gotEnv();
+    env.S.Controller._prefetched['skip3_1399_s1_e2'] = true;
+    env.S.Controller._prefetched['skip3_999_s1_e2'] = true;
+    env.S.Controller._imdb['tv1399'] = 'tt0944947';
+    env.S.Controller.clearMemory('1399');
+    assert.strictEqual(env.S.Controller._prefetched['skip3_1399_s1_e2'], undefined);
+    assert.strictEqual(env.S.Controller._prefetched['skip3_999_s1_e2'], true);
+    assert.strictEqual(env.S.Controller._imdb['tv1399'], undefined);
+    env.S.Controller.clearMemory();
+    assert.deepStrictEqual(J(env.S.Controller._prefetched), {});
+
+    env.on('/ffp/', { status: 200, body: { chapters: [] } }, { cors: '*' });
+    const ffp = env.S.sharedFfp();
+    for (let i = 0; i < 45; i++) {
+        const p = ffp.get('http://torrserver.test:8090', 'a'.repeat(38) + (i < 10 ? '0' + i : i), 1);
+        await env.advance(20);
+        await p;
+    }
+    assert.ok(Object.keys(ffp._p).length <= 40, 'кэш ffprobe ограничен 40 записями: ' + Object.keys(ffp._p).length);
+});
+
 run('autoskip ' + PKG.version + ' — сценарии в плеере');

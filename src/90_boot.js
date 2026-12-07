@@ -29,6 +29,7 @@
         T.Subs = Subs;
         T.AudioDet = AudioDet;
         T.Button = Button;
+        T.BackGuard = BackGuard;
         T.Warn = Warn;
         T.Marks = Marks;
         T.Hdr = Hdr;

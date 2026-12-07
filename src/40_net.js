@@ -115,14 +115,16 @@
     };
 
     // ---------- TorrServer ----------
-    // Общий кэш ffprobe для autoskip и adaptive_subs: один запуск ffprobe на файл
+    // Общий кэш ffprobe для autoskip и adaptive_subs: один запуск ffprobe на файл (с лимитом по числу записей)
+    var FFP_CACHE_MAX = 40;
     function sharedFfp() {
         if (!window.__lampa_ffp__ || typeof window.__lampa_ffp__.get !== 'function') {
             window.__lampa_ffp__ = {
                 v: 1,
                 _p: {},
+                _order: [],
                 get: function (base, hash, index, auth, timeout) {
-                    var key = (base + '|' + hash + '|' + index).toLowerCase(), cache = this._p;
+                    var key = (base + '|' + hash + '|' + index).toLowerCase(), cache = this._p, order = this._order;
                     if (cache[key]) return cache[key];
                     var p = new Promise(function (resolve) {
                         var xhr, done = false, timer;
@@ -130,7 +132,15 @@
                             if (done) return;
                             done = true;
                             clearTimeout(timer);
-                            if (!r || r.status !== 200) setTimeout(function () { if (cache[key] === p) delete cache[key]; }, 6e4);
+                            if (!r || r.status !== 200) {
+                                setTimeout(function () {
+                                    if (cache[key] === p) {
+                                        delete cache[key];
+                                        var idx = order.indexOf(key);
+                                        if (idx !== -1) order.splice(idx, 1);
+                                    }
+                                }, 6e4);
+                            }
                             resolve(r);
                         }
                         try {
@@ -152,6 +162,11 @@
                         } catch (e) { finish({ status: 0, json: null }); }
                     });
                     cache[key] = p;
+                    order.push(key);
+                    while (order.length > FFP_CACHE_MAX) {
+                        var oldest = order.shift();
+                        if (oldest && oldest !== key) delete cache[oldest];
+                    }
                     return p;
                 }
             };
@@ -177,15 +192,23 @@
             return { base: base[1], hash: hash.toLowerCase(), index: index };
         },
 
-        // Как Lampa (utils/reguest.js): Basic-авторизация, если включена и запрос идёт на адрес TorrServer
+        // Как Lampa (utils/reguest.js): Basic-авторизация, если включена и запрос идёт строго на адрес TorrServer
         auth: function (base) {
             try {
                 var on = Lampa.Storage.field('torrserver_auth');
                 if (!(on === true || on === 'true')) return null;
+                function normBase(raw) {
+                    var s = String(raw || '').trim();
+                    if (!s) return '';
+                    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+                    return s.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+                }
+                var b = normBase(base);
+                if (!b) return null;
                 var urls = [Lampa.Storage.get('torrserver_url', ''), Lampa.Storage.get('torrserver_url_two', '')], hit = false;
                 for (var i = 0; i < urls.length; i++) {
-                    var u = String(urls[i] || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-                    if (u && base.indexOf(u) !== -1) hit = true;
+                    var u = normBase(urls[i]);
+                    if (u && (b === u || b.indexOf(u + '/') === 0)) { hit = true; break; }
                 }
                 if (!hit) return null;
                 var pair = Lampa.Storage.get('torrserver_login', '') + ':' + (Lampa.Storage.value ? Lampa.Storage.value('torrserver_password', '') : Lampa.Storage.get('torrserver_password', ''));
@@ -201,7 +224,7 @@
 
     // ---------- Источники таймкодов ----------
     // fetch(ctx, dur) -> Promise<{ st, s, x }>; ошибка -> reject (в кэш не попадает)
-    var IMDB_RE = /^tt\d{7,8}$/;
+    var IMDB_RE = /^tt\d{5,10}$/;
 
     var Sources = {
         theintrodb: {

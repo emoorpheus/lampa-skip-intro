@@ -10,7 +10,7 @@ const { test, run, createEnv, fixture, ROOT } = require('./lib/harness');
 const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 const SCRIPT = path.join(ROOT, 'proxy', 'introdb_proxy.py');
 const IRON = fixture('introdb_ironman.json'), GOT = fixture('introdb_got.json');
-const UA = 'LampaSkipIntro-IntroDB-proxy/1.0';
+const UA = 'LampaSkipIntro-IntroDB-proxy/1.1';
 
 const up = { hits: [], headers: [] };
 const children = [], servers = [];
@@ -31,6 +31,9 @@ function upstream(req, rsp) {
     if (id === 'tt0000404') return send(404, { error: 'not found' });
     if (id === 'tt0000500') return send(500, { error: 'boom' });
     if (id === 'tt0000429') return send(429, { error: 'slow down' }, { 'Retry-After': '120' });
+    if (id === 'tt0000430') return send(429, { error: 'slow down' }, { 'Retry-After': '99999' });
+    if (id === 'tt0000302') return send(302, '', { Location: 'http://127.0.0.1:1/secret' });
+    if (id === 'tt0000333') { setTimeout(() => send(200, GOT), 150); return; }
     if (id === 'tt0000777') return send(200, 'x'.repeat(300 * 1024));
     return send(404, { error: 'unknown' });
 }
@@ -64,7 +67,7 @@ const GOT_CTX = { imdb: 'tt0944947', season: 1, episode: 1, movie: false };
 test('/health отвечает; CORS «*» на любом ответе прокси', async () => {
     const r = await get(P + '/health');
     assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(r.json, { ok: true, service: 'introdb-proxy', version: '1.0' });
+    assert.deepStrictEqual(r.json, { ok: true, service: 'introdb-proxy', version: '1.1' });
     assert.strictEqual(r.headers['access-control-allow-origin'], '*');
 });
 
@@ -138,9 +141,11 @@ test('методы: OPTIONS -> 204 с CORS (и Private Network), POST/HEAD -> 40
     assert.strictEqual(o.headers['access-control-allow-private-network'], 'true');
     const p = await request('POST', u);
     assert.strictEqual(p.status, 405);
+    assert.strictEqual(p.headers.allow, 'GET, OPTIONS');
     assert.strictEqual(p.headers['access-control-allow-origin'], '*');
     const h = await request('HEAD', u);
     assert.strictEqual(h.status, 405);
+    assert.strictEqual(h.headers.allow, 'GET, OPTIONS');
     assert.strictEqual(up.hits.length, before);
 });
 
@@ -185,6 +190,27 @@ test('IntroDB ответила 429 -> прокси передаёт 429 и де�
     const b = await get(PZ + '/https://api.introdb.app/segments?imdb_id=tt0944947&season=1&episode=1');
     assert.deepStrictEqual([a.status, a.headers['retry-after'], b.status], [429, '120', 429]);
     assert.ok(+b.headers['retry-after'] > 100, b.headers['retry-after']);
+    assert.strictEqual(up.hits.length - before, 1);
+});
+
+test('HTTP-редирект от IntroDB запрещён -> 502 с CORS; огромный Retry-After ограничен 3600 с', async () => {
+    const r = await get(P + '/https://api.introdb.app/segments?imdb_id=tt0000302&is_movie=true');
+    assert.strictEqual(r.status, 502);
+    assert.strictEqual(r.headers['access-control-allow-origin'], '*');
+    const PZ = await startProxy('http://127.0.0.1:' + up.port, 100);
+    const a = await get(PZ + '/https://api.introdb.app/segments?imdb_id=tt0000430&is_movie=true');
+    assert.strictEqual(a.status, 429);
+    assert.strictEqual(a.headers['retry-after'], '3600');
+});
+
+test('дедупликация одновременных запросов (singleflight): 2 параллельных запроса -> 1 запрос в IntroDB', async () => {
+    const before = up.hits.length;
+    const u = P + '/https://api.introdb.app/segments?imdb_id=tt0000333&season=1&episode=1';
+    const [a, b] = await Promise.all([get(u), get(u)]);
+    assert.strictEqual(a.status, 200);
+    assert.strictEqual(b.status, 200);
+    assert.deepStrictEqual(a.json, GOT);
+    assert.deepStrictEqual(b.json, GOT);
     assert.strictEqual(up.hits.length - before, 1);
 });
 

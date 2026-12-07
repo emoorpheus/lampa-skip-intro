@@ -90,6 +90,7 @@
         set_type_recap: { ru: 'Пропускать рекап (recap)', en: 'Skip recaps' },
         set_type_credits: { ru: 'Пропускать титры (credits)', en: 'Skip credits' },
         set_type_preview: { ru: 'Пропускать превью (preview)', en: 'Skip previews' },
+        set_type_ad: { ru: 'Пропускать рекламу (ad)', en: 'Skip ads' },
         set_movies: { ru: 'Фильмы: пропуск титров', en: 'Movies: skip credits' },
         set_movies_d: { ru: 'Титры фильмов из IntroDB и TheIntroDB. Если после титров есть сцена, плагин перемотает к ней', en: 'Movie credits from IntroDB and TheIntroDB. If there is a scene after the credits, the plugin jumps to it' },
         set_timeout: { ru: 'Скрывать кнопку через', en: 'Hide the button after' },

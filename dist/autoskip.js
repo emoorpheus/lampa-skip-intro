@@ -1,5 +1,5 @@
 /*!
- * Skip Intro for Lampa v1.1.1 (MIT License)
+ * Skip Intro for Lampa v1.2.0 (MIT License)
  * Skip button and auto-skip for intros, recaps, credits and previews in TV shows, and for credits in movies.
  * Timestamps: TheIntroDB v4, IntroDB, IntroHater, Aniskip (anime: ARM -> MyAnimeList, AniList search as a fallback),
  * MKV chapters via TorrServer, your own marks. If no database knows the intro, a subtitle heuristic (SRT/VTT/ASS)
@@ -9,7 +9,7 @@
 (function () {
     'use strict';
 
-    var VERSION = "1.1.1";
+    var VERSION = "1.2.0";
     var MIN = 6e4;
     var HOUR = 36e5;
     var DAY = 864e5;
@@ -189,6 +189,7 @@
         set_type_recap: { ru: 'Пропускать рекап (recap)', en: 'Skip recaps' },
         set_type_credits: { ru: 'Пропускать титры (credits)', en: 'Skip credits' },
         set_type_preview: { ru: 'Пропускать превью (preview)', en: 'Skip previews' },
+        set_type_ad: { ru: 'Пропускать рекламу (ad)', en: 'Skip ads' },
         set_movies: { ru: 'Фильмы: пропуск титров', en: 'Movies: skip credits' },
         set_movies_d: { ru: 'Титры фильмов из IntroDB и TheIntroDB. Если после титров есть сцена, плагин перемотает к ней', en: 'Movie credits from IntroDB and TheIntroDB. If there is a scene after the credits, the plugin jumps to it' },
         set_timeout: { ru: 'Скрывать кнопку через', en: 'Hide the button after' },
@@ -872,6 +873,8 @@
                 .replace(/[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/g, '<email>')
                 .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '<ip>')
                 .replace(/\[[0-9a-f:]{6,}\](?::\d{1,5})?/gi, '<ip>')
+                .replace(/\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b/gi, '<ip>')
+                .replace(/(^|[\s(=,])(?:(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?=$|[\s),;])/gi, '$1<ip>')
                 .replace(/\blocalhost(?::\d{1,5})?\b/gi, '<host>')
                 .replace(/\b[\w.\-]+\.(?:local|lan|home|internal|localdomain)(?::\d{1,5})?\b/gi, '<host>')
                 .replace(/[^\s"'<>\/\\|]*\.(?:mkv|mp4|m4v|avi|ts|m2ts|mts|mov|webm|wmv|flv|mpe?g|m3u8?|mpd|srt|vtt|ass|ssa|sub|idx|sup|torrent)\b/gi, '<file>')
@@ -1633,6 +1636,7 @@
     var Journal = {
         _list: null,
         _timer: null,
+        _flushBound: false,
 
         list: function () {
             if (this._list) return this._list;
@@ -1670,7 +1674,22 @@
         },
 
         save: function () {
+            if (this._timer) { clearTimeout(this._timer); this._timer = null; }
             try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(this.list())); } catch (e) {}
+        },
+
+        // Немедленно сбрасываем буфер при сворачивании/закрытии вкладки, чтобы не потерять последние 3 с лога
+        bindFlush: function () {
+            if (this._flushBound) return;
+            this._flushBound = true;
+            var self = this;
+            function flush() { if (self._timer) self.save(); }
+            try { window.addEventListener('pagehide', flush); } catch (e) {}
+            try {
+                document.addEventListener('visibilitychange', function () {
+                    if (document.visibilityState === 'hidden') flush();
+                });
+            } catch (e) {}
         },
 
         last: function (n) {
@@ -1757,6 +1776,7 @@
             add({ name: 'skip_intro_type_recap', type: 'trigger', default: true }, { name: tr('set_type_recap') });
             add({ name: 'skip_intro_type_credits', type: 'trigger', default: true }, { name: tr('set_type_credits') });
             add({ name: 'skip_intro_type_preview', type: 'trigger', default: false }, { name: tr('set_type_preview') });
+            add({ name: 'skip_intro_type_ad', type: 'trigger', default: true }, { name: tr('set_type_ad') });
             add({ name: 'skip_intro_movies', type: 'trigger', default: true },
                 { name: tr('set_movies'), description: tr('set_movies_d') });
             add({ name: 'skip_intro_button_timeout', type: 'select', default: '10',
@@ -2095,7 +2115,7 @@
     var Smart = {
         _key: 'skip_intro_smart',
         _all: function () { return storageObject(this._key); },
-        _save: function (all) { storageSet(this._key, JSON.stringify(all)); },
+        _save: function (all) { storageSet(this._key, all); },
         hasSkipped: function (tmdb, type) {
             return this._all()[tmdb + '_' + type] === true;
         },
@@ -2308,14 +2328,16 @@
     };
 
     // ---------- TorrServer ----------
-    // Общий кэш ffprobe для autoskip и adaptive_subs: один запуск ffprobe на файл
+    // Общий кэш ffprobe для autoskip и adaptive_subs: один запуск ffprobe на файл (с лимитом по числу записей)
+    var FFP_CACHE_MAX = 40;
     function sharedFfp() {
         if (!window.__lampa_ffp__ || typeof window.__lampa_ffp__.get !== 'function') {
             window.__lampa_ffp__ = {
                 v: 1,
                 _p: {},
+                _order: [],
                 get: function (base, hash, index, auth, timeout) {
-                    var key = (base + '|' + hash + '|' + index).toLowerCase(), cache = this._p;
+                    var key = (base + '|' + hash + '|' + index).toLowerCase(), cache = this._p, order = this._order;
                     if (cache[key]) return cache[key];
                     var p = new Promise(function (resolve) {
                         var xhr, done = false, timer;
@@ -2323,7 +2345,15 @@
                             if (done) return;
                             done = true;
                             clearTimeout(timer);
-                            if (!r || r.status !== 200) setTimeout(function () { if (cache[key] === p) delete cache[key]; }, 6e4);
+                            if (!r || r.status !== 200) {
+                                setTimeout(function () {
+                                    if (cache[key] === p) {
+                                        delete cache[key];
+                                        var idx = order.indexOf(key);
+                                        if (idx !== -1) order.splice(idx, 1);
+                                    }
+                                }, 6e4);
+                            }
                             resolve(r);
                         }
                         try {
@@ -2345,6 +2375,11 @@
                         } catch (e) { finish({ status: 0, json: null }); }
                     });
                     cache[key] = p;
+                    order.push(key);
+                    while (order.length > FFP_CACHE_MAX) {
+                        var oldest = order.shift();
+                        if (oldest && oldest !== key) delete cache[oldest];
+                    }
                     return p;
                 }
             };
@@ -2370,15 +2405,23 @@
             return { base: base[1], hash: hash.toLowerCase(), index: index };
         },
 
-        // Как Lampa (utils/reguest.js): Basic-авторизация, если включена и запрос идёт на адрес TorrServer
+        // Как Lampa (utils/reguest.js): Basic-авторизация, если включена и запрос идёт строго на адрес TorrServer
         auth: function (base) {
             try {
                 var on = Lampa.Storage.field('torrserver_auth');
                 if (!(on === true || on === 'true')) return null;
+                function normBase(raw) {
+                    var s = String(raw || '').trim();
+                    if (!s) return '';
+                    if (!/^https?:\/\//i.test(s)) s = 'http://' + s;
+                    return s.replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
+                }
+                var b = normBase(base);
+                if (!b) return null;
                 var urls = [Lampa.Storage.get('torrserver_url', ''), Lampa.Storage.get('torrserver_url_two', '')], hit = false;
                 for (var i = 0; i < urls.length; i++) {
-                    var u = String(urls[i] || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
-                    if (u && base.indexOf(u) !== -1) hit = true;
+                    var u = normBase(urls[i]);
+                    if (u && (b === u || b.indexOf(u + '/') === 0)) { hit = true; break; }
                 }
                 if (!hit) return null;
                 var pair = Lampa.Storage.get('torrserver_login', '') + ':' + (Lampa.Storage.value ? Lampa.Storage.value('torrserver_password', '') : Lampa.Storage.get('torrserver_password', ''));
@@ -2394,7 +2437,7 @@
 
     // ---------- Источники таймкодов ----------
     // fetch(ctx, dur) -> Promise<{ st, s, x }>; ошибка -> reject (в кэш не попадает)
-    var IMDB_RE = /^tt\d{7,8}$/;
+    var IMDB_RE = /^tt\d{5,10}$/;
 
     var Sources = {
         theintrodb: {
@@ -3194,6 +3237,7 @@
     var BackGuard = {
         _armed: false,
         _until: 0,
+        _timer: null,
         _set: function (fn) {
             try {
                 if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.call === 'function') {
@@ -3205,15 +3249,28 @@
         },
         arm: function () {
             var self = this;
+            clearTimeout(this._timer);
+            this._timer = null;
             this._until = 0;
             if (this._set(function () { self._onBack(); })) this._armed = true;
         },
         release: function (afterCancel) {
             if (!this._armed) return;
-            if (afterCancel) { this._until = now() + BACK_SWALLOW_MS; return; }
+            if (afterCancel) {
+                var self = this;
+                this._until = now() + BACK_SWALLOW_MS;
+                clearTimeout(this._timer);
+                this._timer = setTimeout(function () {
+                    self._timer = null;
+                    if (self._armed && !Button.isCountdown()) self._restore();
+                }, BACK_SWALLOW_MS);
+                return;
+            }
             this._restore();
         },
         _restore: function () {
+            clearTimeout(this._timer);
+            this._timer = null;
             this._armed = false;
             this._until = 0;
             this._set(function () { Lampa.Controller.back(); });
@@ -3309,7 +3366,8 @@
             clearTimeout(this._fadeTimer);
             injectCSS();
             Warn.hide();
-            if (!this._el) {
+            if (!this._el || !this._el.parentNode || (document.body && !document.body.contains(this._el))) {
+                if (this._el && this._el.parentNode) this._el.parentNode.removeChild(this._el);
                 this._create();
                 created = true;
             }
@@ -3626,6 +3684,7 @@
                 subtitle: tr('menu_clear_d'),
                 action: function () {
                     var n = Store.clearSeries(tmdb);
+                    Controller.clearMemory(tmdb);
                     noty(tr('noty_cache_cleared') + (n ? ' (' + n + ')' : ''));
                     if (self._isCurrent(tmdb)) Controller.reload();
                 }
@@ -3873,7 +3932,7 @@
                 { onChange: function () { self.check(); } });
             add({ name: 'skip_intro_diag_clear', type: 'button' },
                 { name: tr('diag_clear'), description: tr('diag_clear_d') },
-                { onChange: function () { var n = Store.clearAll(); noty(tr('noty_cache_cleared_n', { n: n })); } });
+                { onChange: function () { var n = Store.clearAll(); Controller.clearMemory(); noty(tr('noty_cache_cleared_n', { n: n })); } });
             add({ name: 'skip_intro_diag_stats', type: 'static' }, { name: tr('diag_stats'), description: Stats.text() }, {
                 onRender: function (item) { self._stats = item; self._paintItem(item, Stats.text()); }
             });
@@ -4103,6 +4162,7 @@
             this._inited = true;
             var self = this;
             Settings.init();
+            Journal.bindFlush();
             Keys.bind();
             Menu.initCard();
             Sync.init();
@@ -4236,7 +4296,7 @@
             var imdb = card.imdb_id || (card.external_ids && card.external_ids.imdb_id) || null;
             var ctx = {
                 tmdb: tmdb,
-                imdb: typeof imdb === 'string' && /^tt\d{7,8}$/.test(imdb) ? imdb : null,
+                imdb: typeof imdb === 'string' && IMDB_RE.test(imdb) ? imdb : null,
                 season: se.season,
                 episode: se.episode,
                 movie: false,
@@ -4284,7 +4344,7 @@
                 setTimeout(function () { finish(null); }, IMDB_WAIT);
                 try {
                     api.external_imdb_id({ type: type, id: ctx.tmdb }, function (id) {
-                        id = typeof id === 'string' && /^tt\d{7,8}$/.test(id) ? id : null;
+                        id = typeof id === 'string' && IMDB_RE.test(id) ? id : null;
                         self._imdb[key] = id;
                         finish(id);
                     });
@@ -4397,7 +4457,7 @@
             records = Logic.withoutFirstRecap(records, ctx).records;
             var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, Settings.confidence());
             var segs = c.segments.filter(function (s) { return !Logic.isHeuristic(s); });
-            segs = Logic.applyShift(segs, 0, Series.get(ctx.tmdb).shift, false);
+            segs = Logic.applyShift(segs, guessDur || 0, Series.get(ctx.tmdb).shift, !!(guessDur && Settings.autoShift()));
             return guessDur > 0 ? segs.filter(function (s) { return Logic.plausible(s, guessDur); }) : segs;
         },
 
@@ -5017,6 +5077,20 @@
         },
 
         // ---------- Для меню ----------
+        clearMemory: function (tmdb) {
+            if (!tmdb) {
+                this._prefetched = {};
+                this._imdb = {};
+                return;
+            }
+            var id = String(tmdb), p1 = CACHE_PREFIX + id + '_s', p2 = CACHE_PREFIX + 'm' + id;
+            for (var k in this._prefetched) {
+                if (this._prefetched.hasOwnProperty(k) && (k.indexOf(p1) === 0 || k === p2)) delete this._prefetched[k];
+            }
+            delete this._imdb['tv' + id];
+            delete this._imdb['movie' + id];
+        },
+
         reload: function () {
             if (!this._ctx || !this._data || (this._idle && this._idle !== 'series')) return;
             this._session++;
@@ -5138,6 +5212,7 @@
         T.Subs = Subs;
         T.AudioDet = AudioDet;
         T.Button = Button;
+        T.BackGuard = BackGuard;
         T.Warn = Warn;
         T.Marks = Marks;
         T.Hdr = Hdr;

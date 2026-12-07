@@ -31,9 +31,9 @@ from collections import OrderedDict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = '1.0'
+VERSION = '1.1'
 ALLOWED_HOST = 'api.introdb.app'
 ALLOWED_PATH = '/segments'
 # Куда на самом деле идёт запрос. Менять нужно только для тестов (подставной сервер); проверка адреса от этого не зависит.
@@ -41,6 +41,7 @@ UPSTREAM = os.environ.get('INTRODB_PROXY_UPSTREAM', 'https://' + ALLOWED_HOST).r
 USER_AGENT = 'LampaSkipIntro-IntroDB-proxy/' + VERSION
 TIMEOUT = 10            # с, ожидание IntroDB
 MAX_BODY = 256 * 1024   # ответ /segments — около 1 КБ
+MAX_PAUSE = 3600        # с, верхняя граница паузы после 429 Retry-After
 TTL = {200: 6 * 3600, 404: 1800}  # кэш: таймкоды — 6 ч, «нет такого» — 30 мин (у плагина свой кэш поверх)
 CACHE_MAX = 2000
 PARAM_RULES = {
@@ -109,21 +110,22 @@ class Cache(object):
             item = self.data.get(key)
             if item is None:
                 return None
-            if item[0] < time.time():
+            if item[0] < time.monotonic():
                 del self.data[key]
                 return None
+            self.data.move_to_end(key)
             return item[1]
 
     def put(self, key, value, ttl):
         with self.lock:
-            self.data[key] = (time.time() + ttl, value)
+            self.data[key] = (time.monotonic() + ttl, value)
             self.data.move_to_end(key)
             while len(self.data) > self.limit:
                 self.data.popitem(last=False)
 
 
 class Limiter(object):
-    """Не больше rate запросов к IntroDB за 60 с; после 429 от IntroDB — пауза Retry-After (не меньше 60 с)."""
+    """Не больше rate запросов к IntroDB за 60 с; после 429 от IntroDB — пауза Retry-After (60 с .. MAX_PAUSE)."""
 
     def __init__(self, rate):
         self.rate = rate
@@ -134,7 +136,7 @@ class Limiter(object):
     def acquire(self):
         """-> 0, если можно идти в IntroDB, иначе сколько секунд подождать."""
         with self.lock:
-            t = time.time()
+            t = time.monotonic()
             if t < self.pause_until:
                 return int(self.pause_until - t) + 1
             while self.hits and self.hits[0] <= t - 60:
@@ -145,15 +147,25 @@ class Limiter(object):
             return 0
 
     def pause(self, seconds):
+        clamped = min(MAX_PAUSE, max(60, seconds))
         with self.lock:
-            self.pause_until = max(self.pause_until, time.time() + seconds)
+            self.pause_until = max(self.pause_until, time.monotonic() + clamped)
+        return clamped
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ProxyError(502, 'редирект IntroDB запрещён')
+
+
+_OPENER = build_opener(_NoRedirectHandler())
 
 
 def fetch_upstream(query):
     """-> (status, content_type, body, retry_after)."""
     req = Request(UPSTREAM + ALLOWED_PATH + '?' + query, headers={'User-Agent': USER_AGENT, 'Accept': 'application/json'})
     try:
-        resp = urlopen(req, timeout=TIMEOUT)
+        resp = _OPENER.open(req, timeout=TIMEOUT)
         status = resp.getcode()
     except HTTPError as e:
         resp = e
@@ -209,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        t0 = time.time()
+        t0 = time.monotonic()
         self._note = ''
         if self.path.split('?')[0] == '/health':
             return self._send(200, {'ok': True, 'service': 'introdb-proxy', 'version': VERSION})
@@ -222,34 +234,55 @@ class Handler(BaseHTTPRequestHandler):
         if cached is not None:
             self._note = 'cache'
             return self._send(cached[0], cached[2], cached[1], {'X-Proxy-Cache': 'HIT'})
-        wait = self.server.limiter.acquire()
-        if wait:
-            self._note = 'limit'
-            return self._send(429, {'error': 'лимит запросов к IntroDB, повторите позже'}, extra={'Retry-After': str(wait)})
+        # Дедупликация одновременных запросов к одному и тому же эпизоду (singleflight)
+        owner = False
+        with self.server.inflight_lock:
+            ev = self.server.inflight.get(query)
+            if ev is None:
+                ev = threading.Event()
+                self.server.inflight[query] = ev
+                owner = True
+        if not owner:
+            ev.wait(timeout=TIMEOUT + 2)
+            cached = self.server.cache.get(query)
+            if cached is not None:
+                self._note = 'cache (coalesced)'
+                return self._send(cached[0], cached[2], cached[1], {'X-Proxy-Cache': 'HIT'})
         try:
-            status, ctype, body, retry = fetch_upstream(query)
-        except ProxyError as e:
-            self._note = e.message
-            return self._send(e.status, {'error': e.message})
-        except Exception as e:  # сеть, TLS, таймаут, оборванный ответ: плагину — понятный статус 502 с CORS
-            reason = str(getattr(e, 'reason', e)) or e.__class__.__name__
-            self._note = 'upstream: ' + reason
-            return self._send(502, {'error': 'IntroDB недоступна: ' + reason})
-        extra = {'X-Proxy-Cache': 'MISS'}
-        if status == 429:
-            pause = int(retry) if retry and retry.isdigit() else 60
-            self.server.limiter.pause(max(60, pause))
-            extra['Retry-After'] = str(max(60, pause))
-        elif status in TTL:
-            self.server.cache.put(query, (status, ctype, body), TTL[status])
-        self._note = 'upstream %d ms' % int((time.time() - t0) * 1000)
-        return self._send(status, body, ctype, extra)
+            wait = self.server.limiter.acquire()
+            if wait:
+                self._note = 'limit'
+                return self._send(429, {'error': 'лимит запросов к IntroDB, повторите позже'}, extra={'Retry-After': str(wait)})
+            try:
+                status, ctype, body, retry = fetch_upstream(query)
+            except ProxyError as e:
+                self._note = e.message
+                return self._send(e.status, {'error': e.message})
+            except Exception as e:  # сеть, TLS, таймаут, оборванный ответ: плагину — понятный статус 502 с CORS
+                reason = str(getattr(e, 'reason', e)) or e.__class__.__name__
+                self._note = 'upstream: ' + reason
+                return self._send(502, {'error': 'IntroDB недоступна: ' + reason})
+            extra = {'X-Proxy-Cache': 'MISS'}
+            if status == 429:
+                pause = int(retry) if retry and retry.isdigit() else 60
+                clamped = self.server.limiter.pause(pause)
+                extra['Retry-After'] = str(clamped)
+            elif status in TTL:
+                self.server.cache.put(query, (status, ctype, body), TTL[status])
+            self._note = 'upstream %d ms' % int((time.monotonic() - t0) * 1000)
+            return self._send(status, body, ctype, extra)
+        finally:
+            if owner:
+                with self.server.inflight_lock:
+                    if self.server.inflight.get(query) is ev:
+                        del self.server.inflight[query]
+                ev.set()
 
     def do_HEAD(self):
-        self._send(405, {'error': 'только GET'})
+        self._send(405, {'error': 'только GET'}, extra={'Allow': 'GET, OPTIONS'})
 
     def do_POST(self):
-        self._send(405, {'error': 'только GET'})
+        self._send(405, {'error': 'только GET'}, extra={'Allow': 'GET, OPTIONS'})
 
     do_PUT = do_DELETE = do_PATCH = do_POST
 
@@ -264,6 +297,8 @@ def make_server(host, port, rate, quiet=False):
     httpd.daemon_threads = True
     httpd.cache = Cache(CACHE_MAX)
     httpd.limiter = Limiter(rate)
+    httpd.inflight = {}
+    httpd.inflight_lock = threading.Lock()
     httpd.quiet = quiet
     return httpd
 

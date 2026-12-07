@@ -6,6 +6,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-07
+
+Security hardening, reliability fixes from a full codebase audit, a separate switch for skipping ads from video sources, and IntroDB proxy 1.1.
+
+### Added
+
+- Settings → Skip Intro → General → **Skip ads** (`skip_intro_type_ad`, enabled by default): allows turning off skipping `ad` segments from video sources independently of intros and credits.
+- `Journal.bindFlush()`: flushes the buffered plugin log to `localStorage` immediately on `pagehide` and `visibilitychange` (`hidden`), so the last 3 seconds of logs are not lost when a TV closes the app.
+- `Controller.clearMemory([tmdb])`: clears in-memory prefetch and IMDb caches when the user clicks “Clear cache” in Diagnostics or “Clear series cache” in the series menu.
+- `proxy/introdb_proxy.py` **v1.1**: singleflight request coalescing for concurrent identical queries, true LRU eviction in `Cache.get()`, `Allow: GET, OPTIONS` header on `405` responses.
+
+### Changed
+
+- **Security (`Torr.auth`):** Basic auth credentials for TorrServer are now sent only when the stream URL matches the configured TorrServer origin/path prefix strictly (including scheme), instead of a substring match.
+- **Security (`proxy/introdb_proxy.py`):** HTTP redirects from upstream are blocked (`_NoRedirectHandler`), so `urlopen` cannot follow a 3xx redirect outside `api.introdb.app`.
+- **Security (`.github/workflows/`):** `pages.yml` now grants `pages: write` and `id-token: write` only to the `deploy` job; both `ci.yml` and `pages.yml` set `persist-credentials: false` on `actions/checkout`.
+- **Privacy (`Logic.scrub`):** unbracketed IPv6 addresses (e.g. `fe80::1`, `2001:db8::1`, full 8-group IPv6) are now masked as `<ip>` without affecting timestamps such as `1:00:32`.
+- **IMDb ID validation (`IMDB_RE`):** unified across `src/40_net.js` and `src/80_controller.js` as `/^tt\d{5,10}$/` (matching `introdb_proxy.py`), supporting 9–10 digit IMDb IDs.
+- **`proxy/introdb_proxy.py`:** uses `time.monotonic()` instead of `time.time()` for cache TTLs and rate limiting (safe against NTP clock jumps), and caps `429 Retry-After` pauses at 3600 s.
+- **Memory limit (`sharedFfp`):** `window.__lampa_ffp__` now caps cached `ffprobe` promises at 40 entries to prevent unbounded memory growth during long TV sessions.
+- **Native hand-over mode (`_cachedSegments`):** now applies `autoShift` when a previous episode duration is known (`_lastDuration`).
+- **Storage consistency (`Smart._save`):** stores the object directly via `storageSet` like `Series`, `UserMarks` and `Stats`.
+- **Docs (`docs/self-hosting.md`, `docs/self-hosting.ru.md`):** added a recommendation to serve `autoskip.js` with `Cache-Control: no-cache` on self-hosted servers.
+
+### Fixed
+
+- **`BackGuard.release(true)`:** sets a `BACK_SWALLOW_MS` timeout to automatically restore `Lampa.Activity.call` when no `popstate` arrives after cancelling a countdown with Back, preventing stale interception from overwriting another screen's Back handler later.
+- **`Button.show()`:** verifies that the cached button element is still attached to `document.body` before reusing it, recovering cleanly if Lampa recreates `.player`.
+
+### Tested
+
+- Automated unit tests: **141/141** passed (`t_core`: 44, `t_runtime`: 65, `t_i18n`: 16, `t_compat`: 4, `t_proxy`: 12) + `npm run check -- --strict`.
+- Not tested on a TV yet.
+
 ## [1.1.1] - 2026-11-04
 
 A **Report for the developer** screen: everything needed to look into a problem, on one screen of large text that can be

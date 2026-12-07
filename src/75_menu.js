@@ -67,6 +67,7 @@
                 subtitle: tr('menu_clear_d'),
                 action: function () {
                     var n = Store.clearSeries(tmdb);
+                    Controller.clearMemory(tmdb);
                     noty(tr('noty_cache_cleared') + (n ? ' (' + n + ')' : ''));
                     if (self._isCurrent(tmdb)) Controller.reload();
                 }
@@ -314,7 +315,7 @@
                 { onChange: function () { self.check(); } });
             add({ name: 'skip_intro_diag_clear', type: 'button' },
                 { name: tr('diag_clear'), description: tr('diag_clear_d') },
-                { onChange: function () { var n = Store.clearAll(); noty(tr('noty_cache_cleared_n', { n: n })); } });
+                { onChange: function () { var n = Store.clearAll(); Controller.clearMemory(); noty(tr('noty_cache_cleared_n', { n: n })); } });
             add({ name: 'skip_intro_diag_stats', type: 'static' }, { name: tr('diag_stats'), description: Stats.text() }, {
                 onRender: function (item) { self._stats = item; self._paintItem(item, Stats.text()); }
             });

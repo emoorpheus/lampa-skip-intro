@@ -172,6 +172,7 @@
     var BackGuard = {
         _armed: false,
         _until: 0,
+        _timer: null,
         _set: function (fn) {
             try {
                 if (window.Lampa && Lampa.Activity && typeof Lampa.Activity.call === 'function') {
@@ -183,15 +184,28 @@
         },
         arm: function () {
             var self = this;
+            clearTimeout(this._timer);
+            this._timer = null;
             this._until = 0;
             if (this._set(function () { self._onBack(); })) this._armed = true;
         },
         release: function (afterCancel) {
             if (!this._armed) return;
-            if (afterCancel) { this._until = now() + BACK_SWALLOW_MS; return; }
+            if (afterCancel) {
+                var self = this;
+                this._until = now() + BACK_SWALLOW_MS;
+                clearTimeout(this._timer);
+                this._timer = setTimeout(function () {
+                    self._timer = null;
+                    if (self._armed && !Button.isCountdown()) self._restore();
+                }, BACK_SWALLOW_MS);
+                return;
+            }
             this._restore();
         },
         _restore: function () {
+            clearTimeout(this._timer);
+            this._timer = null;
             this._armed = false;
             this._until = 0;
             this._set(function () { Lampa.Controller.back(); });
@@ -287,7 +301,8 @@
             clearTimeout(this._fadeTimer);
             injectCSS();
             Warn.hide();
-            if (!this._el) {
+            if (!this._el || !this._el.parentNode || (document.body && !document.body.contains(this._el))) {
+                if (this._el && this._el.parentNode) this._el.parentNode.removeChild(this._el);
                 this._create();
                 created = true;
             }

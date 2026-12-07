@@ -7,13 +7,11 @@
 A plugin for the [Lampa](https://github.com/yumata/lampa) media center: a **skip button** and optional **auto-skip** for intros,
 recaps, credits and previews in TV shows, and for end credits in movies.
 
-> **Version 1.1.1** — a **Report for the developer** screen (Settings → Skip Intro → Diagnostics): versions, sources, timeline
-> marks and the log on one screen to photograph; addresses, file names and keys are hidden. In the first episode of a series a
-> recap from the databases is no longer skipped. New in 1.1: an **English interface**
-> (the plugin follows the Lampa language), timeline marks on Android TV, timestamps from the video source (for example an online
-> balancer) skipped with the plugin's settings, and fixes found on an Android TV box. Tested by the maintainer on an **LG OLED TV
-> (webOS 25)** and an **Android TV box (Tanix TX9)** — see [Tested devices](#tested-devices). Samsung Tizen has not been tested on a
-> real device yet.
+> **Version 1.2.0** — security hardening (`Torr.auth` strict origin check, no upstream redirects in IntroDB proxy, IPv6 scrubbing),
+> reliability fixes (`BackGuard` auto-restore, `ffprobe` cache cap, `Journal` flush on exit, 9–10 digit IMDb IDs), a separate
+> **Skip ads** switch, and IntroDB proxy 1.1 (monotonic timers, LRU cache, singleflight). Tested by the maintainer on an **LG OLED TV
+> (webOS 25)** and an **Android TV box (Tanix TX9)** through 1.1.1 — see [Tested devices](#tested-devices). Samsung Tizen has not been
+> tested on a real device yet.
 
 [Russian version](README.ru.md)
 
@@ -143,11 +141,11 @@ Reports from other devices are welcome, especially Samsung Tizen and older webOS
    This address always serves the latest **stable** release. To pin an exact version, use jsDelivr:
 
    ```text
-   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.1.1/dist/autoskip.js
+   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.0/dist/autoskip.js
    ```
 
 3. Restart Lampa (close the app completely and open it again).
-4. Open **Settings → Skip Intro → Diagnostics**: **Plugin version** shows **Skip Intro 1.1.1** when the new file is loaded.
+4. Open **Settings → Skip Intro → Diagnostics**: **Plugin version** shows **Skip Intro 1.2.0** when the new file is loaded.
    Press **Check now** to see which sources are reachable from your network.
 5. Play an episode that has known timestamps (for example *Game of Thrones* S01E01). When the intro starts,
    **Skip intro** appears — press **OK**.
@@ -161,7 +159,7 @@ Lampa adds its cache-busting `reset` parameter only to URLs **without** an IPv4 
 Put the version into the URL and change it with every update:
 
 ```text
-http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.1.1
+http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.0
 ```
 
 > Do not use `raw.githubusercontent.com` links: GitHub serves them as `text/plain` with `X-Content-Type-Options: nosniff`,

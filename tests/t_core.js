@@ -714,6 +714,7 @@ test('отчёт: scrub убирает адреса, IP, хосты, e-mail, п�
     assert.strictEqual(s('GET http://192.0.2.5:8090/stream/Movie.2160p.mkv?link=abc&index=1 failed'), 'GET <url> failed');
     assert.strictEqual(s('magnet:?xt=urn:btih:abc'), '<url>');
     assert.strictEqual(s('TorrServer 198.51.100.2:8090, [fe80::1]:80, localhost:8080, nas.local:5000'), 'TorrServer <ip>, <ip>, <host>, <host>');
+    assert.strictEqual(s('ipv6 fe80::1 and 2001:db8::1 and ::1 and 2001:0db8:85a3:0000:0000:8a2e:0370:7334'), 'ipv6 <ip> and <ip> and <ip> and <ip>');
     assert.strictEqual(s('file The.Show.S01E01.1080p.WEB-DL.mkv and subs ru.srt'), 'file <file> and subs <file>');
     assert.strictEqual(s('path /opt/app/wwwroot/plugins and C:\\Users\\me\\x'), 'path <path> and <path>');
     assert.strictEqual(s('hash 0123456789abcdef0123456789abcdef01234567 api_key=4ef0d7355d9ffb5151e987764708ce96 token: abc.def key=zzz'),
