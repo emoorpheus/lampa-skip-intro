@@ -1,11 +1,23 @@
-# Skip Intro for Lampa
+<h1 align="center">Skip Intro for Lampa</h1>
 
-[![CI](https://github.com/emoorpheus/lampa-skip-intro/actions/workflows/ci.yml/badge.svg)](https://github.com/emoorpheus/lampa-skip-intro/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/emoorpheus/lampa-skip-intro)](https://github.com/emoorpheus/lampa-skip-intro/releases)
-![license: MIT](https://img.shields.io/badge/license-MIT-blue)
+<p align="center">
+  <b>Lampa plugin with a skip button and optional auto-skip for intros, recaps, credits, and previews</b><br>
+  Powered by TheIntroDB, IntroDB, IntroHater, Aniskip, MKV chapters, and subtitle heuristics across TV shows, movies, and anime.
+</p>
 
-A plugin for the [Lampa](https://github.com/yumata/lampa) media center: a **skip button** and optional **auto-skip** for intros,
-recaps, credits and previews in TV shows, and for end credits in movies.
+<p align="center">
+  <a href="https://github.com/emoorpheus/lampa-skip-intro/releases/latest"><img src="https://img.shields.io/badge/release-v1.2.0-6366F1.svg?style=flat-square" alt="Latest Release" /></a>
+  <a href="https://github.com/emoorpheus/lampa-skip-intro/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/emoorpheus/lampa-skip-intro/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <img src="https://img.shields.io/badge/Lampa-webOS%20%7C%20Android%20TV%20%7C%20Tizen-brightgreen.svg?style=flat-square" alt="Supported Platforms" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square" alt="License" /></a>
+  <img src="https://img.shields.io/badge/lang-English%20%7C%20%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-orange.svg?style=flat-square" alt="Languages" />
+</p>
+
+<p align="center">
+  <a href="README.ru.md"><b>🇷🇺 Читать документацию на русском языке</b></a>
+</p>
+
+---
 
 > **Version 1.2.0** — security hardening (`Torr.auth` strict origin check, no upstream redirects in IntroDB proxy, IPv6 scrubbing),
 > reliability fixes (`BackGuard` auto-restore, `ffprobe` cache cap, `Journal` flush on exit, 9–10 digit IMDb IDs), a separate
@@ -13,15 +25,18 @@ recaps, credits and previews in TV shows, and for end credits in movies.
 > (webOS 25)** and an **Android TV box (Tanix TX9)** through 1.1.1 — see [Tested devices](#tested-devices). Samsung Tizen has not been
 > tested on a real device yet.
 
-[Russian version](README.ru.md)
+---
 
-## Contents
+## 📑 Contents
 
 [Overview](#overview) · [Features](#features) · [Architecture](#architecture) · [Tested devices](#tested-devices) ·
 [Installation](#installation) · [Settings](#settings) · [Language](#language) · [Privacy](#privacy) · [Known issues](#known-issues) ·
 [Troubleshooting](#troubleshooting) · [For plugin developers](#for-plugin-developers) · [Development](#development)
 
-## Overview
+---
+
+<a id="overview"></a>
+## 🌟 Overview
 
 While you watch, the plugin looks up timestamps for the current episode in public community databases and shows
 **Skip intro** at the right moment — press **OK** on the remote and playback jumps past the intro.
@@ -31,7 +46,10 @@ At the end credits of an episode it offers **Next episode** using Lampa's own pl
 For anime it uses Aniskip; for torrents played through TorrServer it can read MKV chapters. When no database knows the
 intro, a subtitle heuristic can find it (offered as a button only, never skipped automatically).
 
-## Features
+---
+
+<a id="features"></a>
+## ✨ Features
 
 - **Timestamp sources**, combined by priority:
   [TheIntroDB](https://theintrodb.org), [IntroDB](https://introdb.app), [IntroHater](https://introhater.com),
@@ -58,7 +76,10 @@ intro, a subtitle heuristic can find it (offered as a button only, never skipped
   [Adaptive Subtitles](https://github.com/emoorpheus/lampa-adaptive-subtitles), handing timestamps to Lampa's built-in skip (experimental).
 - **IntroDB proxy** for TV browsers — a small Python script for your home server ([docs/introdb-proxy.md](docs/introdb-proxy.md)).
 
-## Architecture
+---
+
+<a id="architecture"></a>
+## ⚙️ Architecture
 
 The plugin is one file, `dist/autoskip.js`, built from `src/NN_*.js`. It has no server of its own: everything runs inside Lampa on your device.
 
@@ -107,7 +128,10 @@ flowchart LR
 The Android path is used only when the app reports version code 16 or newer — the same check Lampa makes before it calls `AndroidJS.httpReq`.
 The proxy forwards only `GET /segments` of IntroDB with whitelisted parameters and adds the CORS headers a TV browser needs.
 
-## Tested devices
+---
+
+<a id="tested-devices"></a>
+## 📺 Tested Devices
 
 Manual tests by the maintainer: **1.1.1** on 2026-11-04 (the TX9: the report screen and the first-episode fix; the LG TV),
 **1.1.0** on 2026-11-03 (the build on the TX9 had the same code under a pre-release
@@ -120,7 +144,10 @@ version number; only the version string differs) and **1.0.0** on 2026-11-01 (in
 
 Reports from other devices are welcome, especially Samsung Tizen and older webOS versions: [docs/tv-checklist.md](docs/tv-checklist.md).
 
-## Installation
+---
+
+<a id="installation"></a>
+## 🚀 Installation
 
 ### Prerequisites
 
@@ -165,7 +192,10 @@ http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.0
 > Do not use `raw.githubusercontent.com` links: GitHub serves them as `text/plain` with `X-Content-Type-Options: nosniff`,
 > and browsers refuse to execute such files as scripts.
 
-## Settings
+---
+
+<a id="settings"></a>
+## 🎛️ Settings
 
 **Settings → Skip Intro.** The most important options:
 
@@ -186,7 +216,10 @@ http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.0
 | Sync | off | Per-show settings and marks through your CUB account |
 | Pass timestamps to Lampa (experimental) | off | Experimental: cached timestamps go to Lampa's built-in skip |
 
-## Language
+---
+
+<a id="language"></a>
+## 🌍 Language
 
 The plugin follows the Lampa interface language (**Settings → Interface → Interface language**): Russian when Lampa is in Russian,
 English for every other language. Lampa restarts after you change the language, and the plugin's settings are built again in the
@@ -195,7 +228,10 @@ new language. Without a saved language Lampa runs in Russian, and so does the pl
 All interface strings are in one table, [`src/05_i18n.js`](src/05_i18n.js). To add a language, add its code to `I18N_LANGS` and a column
 to every string — see [CONTRIBUTING.md](CONTRIBUTING.md#translations). Log messages (`[SkipIntro] …`) are always in English.
 
-## Privacy
+---
+
+<a id="privacy"></a>
+## 🛡️ Privacy
 
 The plugin has no server of its own and no analytics. Settings, statistics and the timestamp cache are stored in Lampa's local storage.
 
@@ -218,7 +254,10 @@ signed in to your Lampa (CUB) account, `email` (the account e-mail in Base64) to
 web build. The server that hosts the file receives these parameters with the request. To avoid this, serve the file from your
 own server by IP address ([docs/self-hosting.md](docs/self-hosting.md)).
 
-## Known issues
+---
+
+<a id="known-issues"></a>
+## ⚠️ Known Issues
 
 - **IntroDB in TV browsers needs the proxy** (CORS, see [Architecture](#architecture)); without it Diagnostics shows
   “IntroDB: no response (CORS or no network?)”, and the other sources still work.
@@ -228,7 +267,10 @@ own server by IP address ([docs/self-hosting.md](docs/self-hosting.md)).
   Use the per-show offset in the player menu or mark the segment yourself.
 - **Self-hosted by IP:** after an update the TV may keep the old file — use `?v=<version>` (see [Installation](#self-hosting-lampac-or-any-web-server)).
 
-## Troubleshooting
+---
+
+<a id="troubleshooting"></a>
+## 🔧 Troubleshooting
 
 - **Reporting a problem.** Open **Settings → Skip Intro → Diagnostics → Report for the developer** right after the problem, take a
   photo of the screen (Down scrolls) and attach it to an [issue](https://github.com/emoorpheus/lampa-skip-intro/issues) with the title
@@ -238,14 +280,20 @@ own server by IP address ([docs/self-hosting.md](docs/self-hosting.md)).
 - **A skip lands in the wrong place.** Use the per-show offset in the player menu, or mark the intro yourself (player menu → **This episode**).
 - **Console logs.** Lines start with `[SkipIntro]`. On Android: `adb logcat | grep -F "[SkipIntro]"` (WebView console messages appear in logcat).
 
-## For plugin developers
+---
+
+<a id="for-plugin-developers"></a>
+## 🧩 For Plugin Developers
 
 - The button is dimmed in HDR when another plugin sends the Lampa event `adaptive_subs` with
   `{ type: 'profile', profile: 'hdr' | 'sdr', brightness: 0..1 }` (sent by Adaptive Subtitles).
 - TorrServer ffprobe results are shared through `window.__lampa_ffp__` (v1):
   `get(base, hash, index, authHeader, timeoutMs) → Promise<{ status, json }>` — one `/ffp` request per file for all plugins; an existing implementation is never replaced.
 
-## Development
+---
+
+<a id="development"></a>
+## 🛠️ Development
 
 ```sh
 npm test         # build src/ -> dist/autoskip.js (ES5 check) + unit tests; no npm install needed
@@ -257,13 +305,17 @@ End-to-end tests, the release process and the rules for contributions: [CONTRIBU
 The plugin was developed with the help of AI models: Opus 5.5 and Gemini 3.8 Flash. Instructions for AI coding assistants
 (build, tests, rules, checks before publishing) are in [AGENTS.md](AGENTS.md); [CLAUDE.md](CLAUDE.md) points Claude Code to the same file.
 
-## Credits
+---
+
+## 📜 Credits
 
 - Timestamps: TheIntroDB, IntroDB (intro data provided by IntroDB, [introdb.app](https://introdb.app)), IntroHater, Aniskip; anime ids: ARM and AniList. Thank you to everyone who contributes timestamps.
 - [Lampa](https://github.com/yumata/lampa) by yumata.
 - [acorn](https://github.com/acornjs/acorn) (MIT) — used only for build checks.
 
-## Disclaimer
+---
+
+## ⚖️ Disclaimer
 
 This is an independent, unofficial project. It is not affiliated with or endorsed by the authors of Lampa, Lampac, TorrServer,
 the timestamp services listed above, LG, Samsung or Google.
@@ -276,6 +328,8 @@ affect the stability and security of your device and network. The software is pr
 Timestamp data comes from third-party community services; it may be inaccurate, and each service has its own terms of use
 (for IntroDB: [introdb.app/docs/terms](https://introdb.app/docs/terms)). Respect them — in particular, do not use this project for bulk downloading.
 
-## License
+---
+
+## 📄 License
 
 [MIT](LICENSE)
