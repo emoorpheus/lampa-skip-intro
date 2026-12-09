@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -39,9 +40,10 @@ ALLOWED_PATH = '/segments'
 # Куда на самом деле идёт запрос. Менять нужно только для тестов (подставной сервер); проверка адреса от этого не зависит.
 UPSTREAM = os.environ.get('INTRODB_PROXY_UPSTREAM', 'https://' + ALLOWED_HOST).rstrip('/')
 USER_AGENT = 'LampaSkipIntro-IntroDB-proxy/' + VERSION
-TIMEOUT = 10            # с, ожидание IntroDB
+TIMEOUT = 8             # с, ожидание IntroDB (чуть меньше клиентского таймаута 9 с у плагина)
 MAX_BODY = 256 * 1024   # ответ /segments — около 1 КБ
 MAX_PAUSE = 3600        # с, верхняя граница паузы после 429 Retry-After
+MAX_THREADS = 32        # предел одновременных рабочих потоков
 TTL = {200: 6 * 3600, 404: 1800}  # кэш: таймкоды — 6 ч, «нет такого» — 30 мин (у плагина свой кэш поверх)
 CACHE_MAX = 2000
 PARAM_RULES = {
@@ -51,6 +53,12 @@ PARAM_RULES = {
     'is_movie': re.compile(r'^(true|false)$'),
 }
 PARAM_ORDER = ['imdb_id', 'season', 'episode', 'is_movie']
+HEADER_LIST_RE = re.compile(r'^[A-Za-z0-9\-_, ]{1,256}$')
+
+
+def _is_json_ctype(ctype):
+    media = (ctype or '').split(';', 1)[0].strip().lower()
+    return media == 'application/json' or media.endswith('+json')
 
 
 class ProxyError(Exception):
@@ -178,7 +186,19 @@ def fetch_upstream(query):
         resp.close()
     if len(body) > MAX_BODY:
         raise ProxyError(502, 'слишком большой ответ IntroDB')
-    return status, ctype, body, retry
+    if _is_json_ctype(ctype):
+        safe_ctype = 'application/json; charset=utf-8'
+    elif 200 <= status < 300:
+        raise ProxyError(502, 'некорректный тип ответа IntroDB')
+    else:
+        safe_ctype = 'text/plain; charset=utf-8'
+    return status, safe_ctype, body, retry
+
+
+class _Flight(object):
+    def __init__(self):
+        self.event = threading.Event()
+        self.result = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -190,35 +210,45 @@ class Handler(BaseHTTPRequestHandler):
     def version_string(self):
         return self.server_version
 
+    def address_string(self):
+        return self.client_address[0]
+
     def _cors(self):
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Access-Control-Allow-Methods', 'GET, OPTIONS')
+        self.send_header('X-Content-Type-Options', 'nosniff')
 
     def _send(self, status, body, ctype='application/json; charset=utf-8', extra=None):
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False).encode('utf-8')
-        self.send_response(status)
-        self._cors()
-        self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        for k, v in (extra or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        if self.command != 'HEAD':
-            self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self._cors()
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def do_OPTIONS(self):
-        self.send_response(204)
-        self._cors()
-        req_headers = self.headers.get('Access-Control-Request-Headers')
-        if req_headers:
-            self.send_header('Access-Control-Allow-Headers', req_headers)
-        if self.headers.get('Access-Control-Request-Private-Network'):
-            self.send_header('Access-Control-Allow-Private-Network', 'true')
-        self.send_header('Access-Control-Max-Age', '600')
-        self.send_header('Content-Length', '0')
-        self.end_headers()
+        try:
+            self.send_response(204)
+            self._cors()
+            req_headers = self.headers.get('Access-Control-Request-Headers')
+            if req_headers and HEADER_LIST_RE.match(req_headers):
+                self.send_header('Access-Control-Allow-Headers', req_headers)
+            if self.headers.get('Access-Control-Request-Private-Network'):
+                self.send_header('Access-Control-Allow-Private-Network', 'true')
+            self.send_header('Access-Control-Max-Age', '600')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def do_GET(self):
         t0 = time.monotonic()
@@ -234,34 +264,44 @@ class Handler(BaseHTTPRequestHandler):
         if cached is not None:
             self._note = 'cache'
             return self._send(cached[0], cached[2], cached[1], {'X-Proxy-Cache': 'HIT'})
-        # Дедупликация одновременных запросов к одному и тому же эпизоду (singleflight)
+        # Дедупликация одновременных запросов к одному и тому же эпизоду (singleflight, включая ошибки upstream)
         owner = False
         with self.server.inflight_lock:
-            ev = self.server.inflight.get(query)
-            if ev is None:
-                ev = threading.Event()
-                self.server.inflight[query] = ev
+            flight = self.server.inflight.get(query)
+            if flight is None:
+                flight = _Flight()
+                self.server.inflight[query] = flight
                 owner = True
         if not owner:
-            ev.wait(timeout=TIMEOUT + 2)
+            flight.event.wait(timeout=TIMEOUT + 2)
             cached = self.server.cache.get(query)
             if cached is not None:
                 self._note = 'cache (coalesced)'
                 return self._send(cached[0], cached[2], cached[1], {'X-Proxy-Cache': 'HIT'})
+            if flight.result is not None:
+                r_status, r_body, r_ctype, r_extra, r_note = flight.result
+                self._note = r_note + ' (coalesced)'
+                return self._send(r_status, r_body, r_ctype, r_extra)
         try:
             wait = self.server.limiter.acquire()
             if wait:
                 self._note = 'limit'
-                return self._send(429, {'error': 'лимит запросов к IntroDB, повторите позже'}, extra={'Retry-After': str(wait)})
+                res = (429, {'error': 'лимит запросов к IntroDB, повторите позже'}, 'application/json; charset=utf-8', {'Retry-After': str(wait)}, self._note)
+                flight.result = res
+                return self._send(res[0], res[1], res[2], res[3])
             try:
                 status, ctype, body, retry = fetch_upstream(query)
             except ProxyError as e:
                 self._note = e.message
-                return self._send(e.status, {'error': e.message})
+                res = (e.status, {'error': e.message}, 'application/json; charset=utf-8', None, self._note)
+                flight.result = res
+                return self._send(res[0], res[1], res[2], res[3])
             except Exception as e:  # сеть, TLS, таймаут, оборванный ответ: плагину — понятный статус 502 с CORS
                 reason = str(getattr(e, 'reason', e)) or e.__class__.__name__
                 self._note = 'upstream: ' + reason
-                return self._send(502, {'error': 'IntroDB недоступна: ' + reason})
+                res = (502, {'error': 'IntroDB недоступна: ' + reason}, 'application/json; charset=utf-8', None, self._note)
+                flight.result = res
+                return self._send(res[0], res[1], res[2], res[3])
             extra = {'X-Proxy-Cache': 'MISS'}
             if status == 429:
                 pause = int(retry) if retry and retry.isdigit() else 60
@@ -270,13 +310,14 @@ class Handler(BaseHTTPRequestHandler):
             elif status in TTL:
                 self.server.cache.put(query, (status, ctype, body), TTL[status])
             self._note = 'upstream %d ms' % int((time.monotonic() - t0) * 1000)
+            flight.result = (status, body, ctype, extra, self._note)
             return self._send(status, body, ctype, extra)
         finally:
             if owner:
                 with self.server.inflight_lock:
-                    if self.server.inflight.get(query) is ev:
+                    if self.server.inflight.get(query) is flight:
                         del self.server.inflight[query]
-                ev.set()
+                flight.event.set()
 
     def do_HEAD(self):
         self._send(405, {'error': 'только GET'}, extra={'Allow': 'GET, OPTIONS'})
@@ -292,9 +333,42 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write('%s %s %s\n' % (self.address_string(), fmt % args, note))
 
 
+class BoundedHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, server_address, RequestHandlerClass, max_threads=MAX_THREADS):
+        ThreadingHTTPServer.__init__(self, server_address, RequestHandlerClass)
+        self._sem = threading.BoundedSemaphore(max_threads)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            ThreadingHTTPServer.process_request_thread(self, request, client_address)
+        finally:
+            self._sem.release()
+
+    def process_request(self, request, client_address):
+        if not self._sem.acquire(timeout=5):
+            self.close_request(request)
+            return
+        try:
+            t = threading.Thread(target=self.process_request_thread, args=(request, client_address))
+            t.daemon = self.daemon_threads
+            t.start()
+        except Exception:
+            self._sem.release()
+            self.close_request(request)
+            raise
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        ThreadingHTTPServer.handle_error(self, request, client_address)
+
+
 def make_server(host, port, rate, quiet=False):
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    httpd.daemon_threads = True
+    httpd = BoundedHTTPServer((host, port), Handler)
     httpd.cache = Cache(CACHE_MAX)
     httpd.limiter = Limiter(rate)
     httpd.inflight = {}
@@ -311,11 +385,19 @@ def main(argv=None):
     ap.add_argument('--quiet', action='store_true', help='без журнала запросов')
     a = ap.parse_args(argv)
     httpd = make_server(a.host, a.port, max(1, a.rate), a.quiet)
+
+    def _on_term(signum, frame):
+        raise SystemExit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _on_term)
+    except Exception:
+        pass
     sys.stderr.write('introdb-proxy %s: http://%s:%d/{url} -> %s%s\n' % (VERSION, a.host, httpd.server_address[1], UPSTREAM, ALLOWED_PATH))
     sys.stderr.flush()
     try:
         httpd.serve_forever()
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     finally:
         httpd.server_close()

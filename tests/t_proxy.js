@@ -35,6 +35,9 @@ function upstream(req, rsp) {
     if (id === 'tt0000302') return send(302, '', { Location: 'http://127.0.0.1:1/secret' });
     if (id === 'tt0000333') { setTimeout(() => send(200, GOT), 150); return; }
     if (id === 'tt0000777') return send(200, 'x'.repeat(300 * 1024));
+    if (id === 'tt0000801') return send(200, '<html><script>alert(1)</script></html>', { 'Content-Type': 'text/html; charset=utf-8' });
+    if (id === 'tt0000802') return send(503, '<html>Service Unavailable</html>', { 'Content-Type': 'text/html' });
+    if (id === 'tt0000503') { setTimeout(() => send(500, { error: 'upstream down' }), 120); return; }
     return send(404, { error: 'unknown' });
 }
 async function startProxy(upstreamUrl, rate) {
@@ -212,6 +215,69 @@ test('дедупликация одновременных запросов (sing
     assert.deepStrictEqual(a.json, GOT);
     assert.deepStrictEqual(b.json, GOT);
     assert.strictEqual(up.hits.length - before, 1);
+});
+
+test('безопасность заголовков прокси: X-Content-Type-Options nosniff, запрет text/html от upstream и фильтрация Access-Control-Request-Headers (AUD-03)', async () => {
+    const h = await get(P + '/health');
+    assert.strictEqual(h.headers['x-content-type-options'], 'nosniff');
+    const html200 = await get(P + '/https://api.introdb.app/segments?imdb_id=tt0000801&is_movie=true');
+    assert.strictEqual(html200.status, 502, '200 text/html отклонён как некорректный ответ upstream');
+    assert.strictEqual(html200.headers['x-content-type-options'], 'nosniff');
+    assert.match(html200.headers['content-type'], /^application\/json/);
+    const html503 = await get(P + '/https://api.introdb.app/segments?imdb_id=tt0000802&is_movie=true');
+    assert.strictEqual(html503.status, 503);
+    assert.strictEqual(html503.headers['x-content-type-options'], 'nosniff');
+    assert.doesNotMatch(html503.headers['content-type'] || '', /text\/html/i, 'прокси никогда не отдаёт text/html');
+    const badOpt = await request('OPTIONS', P + '/health', { 'Access-Control-Request-Headers': 'x-ok; evil="1"' });
+    assert.strictEqual(badOpt.status, 204, 'невалидные символы в заголовке отклоняются');
+    assert.strictEqual(badOpt.headers['access-control-allow-headers'], undefined);
+    // Сырой TCP-запрос с obs-fold (\r\n ) и UTF-8 байтами в заголовке: нет инжекции заголовков и нет падения
+    const net = require('net');
+    const proxyPort = +new URL(P).port;
+    const rawResp = await new Promise((res, rej) => {
+        const sock = net.connect(proxyPort, '127.0.0.1', () => {
+            sock.write('OPTIONS /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAccess-Control-Request-Headers: accept\r\n X-Injected: pwned\r\nConnection: close\r\n\r\n');
+        });
+        let data = '';
+        sock.on('data', (c) => { data += c.toString('latin1'); });
+        sock.on('end', () => res(data));
+        sock.on('error', rej);
+    });
+    assert.match(rawResp, /^HTTP\/1\.1 204 /);
+    assert.doesNotMatch(rawResp, /X-Injected/i, 'obs-fold CRLF не попадает в ответ');
+});
+
+test('singleflight при ошибке 500 от IntroDB: 4 параллельных запроса -> только 1 запрос в upstream, нет thundering herd (AUD-08)', async () => {
+    const before = up.hits.length;
+    const u = P + '/https://api.introdb.app/segments?imdb_id=tt0000503&season=1&episode=1';
+    const res = await Promise.all([get(u), get(u), get(u), get(u)]);
+    assert.deepStrictEqual(res.map((r) => r.status), [500, 500, 500, 500]);
+    assert.strictEqual(up.hits.length - before, 1, 'ошибочный ответ коалесцирован для всех ожидающих потоков');
+});
+
+test('обрыв соединения клиентом раньше ответа IntroDB не пишет BrokenPipeError traceback и не роняет прокси (AUD-14)', async () => {
+    const net = require('net');
+    const port = await freePort();
+    const env = Object.assign({}, process.env, { INTRODB_PROXY_UPSTREAM: 'http://127.0.0.1:' + up.port });
+    const ch = spawn(PY, [SCRIPT, '--host', '127.0.0.1', '--port', String(port), '--quiet'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    children.push(ch);
+    let out = '';
+    ch.stdout.on('data', (d) => { out += d; });
+    ch.stderr.on('data', (d) => { out += d; });
+    for (let i = 0; i < 40; i++) {
+        try { const r = await get('http://127.0.0.1:' + port + '/health'); if (r.status === 200) break; } catch (e) {}
+        await new Promise((r) => setTimeout(r, 50));
+    }
+    await new Promise((res) => {
+        const sock = net.connect(port, '127.0.0.1', () => {
+            sock.write('GET /https://api.introdb.app/segments?imdb_id=tt0000333&season=1&episode=1 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+            setTimeout(() => { sock.destroy(); res(); }, 30);
+        });
+    });
+    await new Promise((r) => setTimeout(r, 250));
+    const alive = await get('http://127.0.0.1:' + port + '/health');
+    assert.strictEqual(alive.status, 200);
+    assert.doesNotMatch(out, /Traceback|BrokenPipeError|ConnectionResetError/, 'чистый stderr без трассировки: ' + out);
 });
 
 (async () => {

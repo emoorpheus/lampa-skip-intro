@@ -77,23 +77,44 @@ function introdb(req, res, u) {
     res.writeHead(body ? 200 : 404, h); res.end(JSON.stringify(body || { error: 'not found' }));
 }
 http.createServer((req, res) => {
-    let u = decodeURIComponent(req.url.split('?')[0]);
+    let u;
+    try {
+        u = decodeURIComponent((req.url || '/').split('?')[0]);
+    } catch (e) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        return res.end('bad request');
+    }
     if (u.startsWith('/__introdb/')) return introdb(req, res, u);
     if (u.startsWith('/ts/')) {
         if (ts(req, res, u) !== null) return;
         u = req.url.indexOf(AOT) !== -1 ? '/video/aot_s01e01.webm' : '/video/got_s01e01.webm';
     }
+    const selfOrigin = 'http://127.0.0.1:' + port;
     let file = null;
     for (const pre of Object.keys(ROOTS)) {
-        if (u.startsWith(pre)) { file = path.join(ROOTS[pre], u.slice(pre.length)); break; }
+        if (u.startsWith(pre)) {
+            const root = path.resolve(ROOTS[pre]);
+            const candidate = path.resolve(root, './' + u.slice(pre.length));
+            if (candidate !== root && !candidate.startsWith(root + path.sep)) {
+                res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+                return res.end('forbidden');
+            }
+            file = candidate;
+            break;
+        }
     }
     if (file && fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
-    if (!file || !fs.existsSync(file)) { res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }); return res.end('not found'); }
+    if (!file || !fs.existsSync(file)) { res.writeHead(404, { 'Access-Control-Allow-Origin': selfOrigin }); return res.end('not found'); }
     const st = fs.statSync(file), type = TYPES[path.extname(file)] || 'application/octet-stream';
-    const h = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' };
-    const m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
-    if (m) {
-        const start = m[1] ? +m[1] : 0, end = m[2] ? +m[2] : st.size - 1;
+    const h = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Access-Control-Allow-Origin': selfOrigin, 'Cache-Control': 'no-store' };
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (m && (m[1] || m[2])) {
+        const start = m[1] ? +m[1] : st.size - (+m[2]);
+        const end = m[1] && m[2] ? Math.min(+m[2], st.size - 1) : st.size - 1;
+        if (st.size <= 0 || isNaN(start) || isNaN(end) || start < 0 || start > end || start >= st.size) {
+            res.writeHead(416, { 'Content-Range': 'bytes */' + st.size });
+            return res.end();
+        }
         res.writeHead(206, Object.assign(h, { 'Content-Range': 'bytes ' + start + '-' + end + '/' + st.size, 'Content-Length': end - start + 1 }));
         return fs.createReadStream(file, { start, end }).pipe(res);
     }
