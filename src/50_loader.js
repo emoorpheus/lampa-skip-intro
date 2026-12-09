@@ -20,7 +20,9 @@
             if (this._inflight[key]) return this._inflight[key];
             var src = Sources[id], t0 = now();
             var p = src.fetch(ctx, dur).then(function (res) {
-                Health.set(id, res.st, now() - t0, 200);
+                if (!(id === 'aniskip' && res && res.x && res.x.map === 'none')) {
+                    Health.set(id, res.st, now() - t0, 200);
+                }
                 Store.putRecord(ctx, id, variant, res);
                 return res;
             }, function (err) {

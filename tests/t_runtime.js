@@ -1193,4 +1193,215 @@ test('Controller.clearMemory и лимит кэша sharedFfp', async () => {
     assert.ok(Object.keys(ffp._p).length <= 40, 'кэш ffprobe ограничен 40 записями: ' + Object.keys(ffp._p).length);
 });
 
+test('неизвестная длина (NaN на loadeddata): TheIntroDB и Aniskip не ждут 15.5 с и отвечают быстро (AUD-04)', async () => {
+    const env = gotEnv({ settings: { skip_intro_auto: 'true' }, tidb: { S1E1: { intro: [ms(1, 30, { confidence: 0.9, submission_count: 5 })] } } });
+    play(env, [ep(1), ep(2)], 0);
+    await env.advance(300);
+    env.T.loaded(NaN);
+    await env.advance(1500);
+    assert.strictEqual(env.requests('api.theintrodb.org').length, 1, 'TheIntroDB уже запрошен без 15-секундной задержки');
+    env.T.tick(2);
+    await env.advance(250);
+    assert.strictEqual(env.T.video().currentTime, 30, 'заставка с 0:01 пропущена сразу');
+});
+
+test('Controller.reload() сбрасывает _skipped и _noAuto: новая ручная отметка работает после пропуска или отмены старой (AUD-05)', async () => {
+    const env = gotEnv({ settings: { skip_intro_auto: 'true' } });
+    await startGot(env);
+    await env.playTo(437, 437.25);
+    assert.deepStrictEqual(J(env.log.seeks), [531], 'старый таймкод базы пропущен -> _skipped["intro|0"] = true');
+    env.S.UserMarks.add(env.S.Controller._ctx, env.clone({ type: 'intro', start: 60, end: 150 }), 3700);
+    env.S.Controller.reload();
+    await env.advance(1500);
+    env.log.seeks.length = 0;
+    await env.playTo(60, 60.25);
+    assert.deepStrictEqual(J(env.log.seeks), [150], 'новая ручная отметка intro|0 сработала после reload()');
+});
+
+test('post_credits: сдвигается вместе с autoShift титров и не отматывает видео назад внутри самой сцены (AUD-06)', async () => {
+    // 1) Единый хвостовой сегмент титров TheIntroDB (ref 7561.792) + post_credits IntroDB (7540–7580) на файле 7656 с (+94.208 с)
+    const env = setup({ android: true, settings: { skip_intro_auto: 'true' } });
+    const IRONMAN = { id: 1726, title: 'Iron Man', original_title: 'Iron Man', imdb_id: 'tt0371746', release_date: '2008-04-30', genres: [{ id: 28 }] };
+    tidb(env, { M1726: { group_duration_ms: 7561792, credits: [ms(7039, 7561, { confidence: 0.9, submission_count: 4 })] } });
+    introdb(env, { Mtt0371746: fixture('introdb_ironman.json') });
+    play(env, [{ title: 'Iron Man', url: 'https://cdn.example/ironman.mp4' }], 0, { card: IRONMAN, noPlaylist: true });
+    await env.advance(300); env.T.loaded(7656); await env.advance(1500);
+    await env.playTo(7134, 7134);
+    assert.deepStrictEqual(J(env.log.seeks), [7634.208], 'прыжок к сдвинутой сцене после титров (7540 + 94.208)');
+
+    // 2) Перемотка зрителя прямо внутрь post_credits (3650–3680) внутри длинного outro (3600–3690): нет отмотки назад и нет пропуска сцены
+    const env2 = gotEnv({ android: true, settings: { skip_intro_auto: 'true' }, tidb: { S1E1: { intro: [], credits: [] } },
+        introdb: { 'tt0944947:S1E1': { intro: null, recap: null, outro: { start_sec: 3600, end_sec: 3690, confidence: 1, submission_count: 4 },
+            post_credits: { start_sec: 3650, end_sec: 3680 }, no_intro: false, no_recap: false, no_outro: false } } });
+    await startGot(env2);
+    await env2.playTo(3660, 3665);
+    assert.deepStrictEqual(J(env2.log.seeks), [], 'внутри сцены после титров не отматываем назад на 3650');
+    assert.deepStrictEqual(J(env2.log.events), [], 'внутри сцены после титров не переключаем на следующую серию');
+    assert.strictEqual(env2.button(), null, 'на самой сцене кнопки нет');
+    await env2.playTo(3682, 3682.5);
+    assert.deepStrictEqual(J(env2.log.events), ['to_end', 'setEnd', 'next'], 'после окончания сцены оставшийся хвост титров переключает серию');
+});
+
+test('Aniskip: частичный сбой (exact 404 + episodeLength=0 ошибка 502) не кэшируется как «пусто» на 12 ч (AUD-07)', async () => {
+    const env = setup();
+    tidb(env, {});
+    env.on('arm.haglund.dev', { status: 200, body: [{ myanimelist: 40028, media: 'TV', 'themoviedb-season': 4 }] }, { cors: '*' });
+    let failAny = true;
+    env.on('api.aniskip.com/v2/skip-times/40028/1?', (req) => {
+        const len = +new URL(req.url).searchParams.get('episodeLength');
+        if (len > 0) return { status: 404, body: { found: false, results: [] } };
+        if (failAny) return { status: 502, body: { error: 'bad gateway' } };
+        return { status: 200, body: { found: true, results: [{ interval: { startTime: 70, endTime: 160 }, skipType: 'op', skipId: 'op1', episodeLength: 1440 }] } };
+    }, { cors: '*' });
+    play(env, [{ title: 'Ep 1', season: 4, episode: 1, url: 'https://cdn.example/a.mp4' }], 0, { card: AOT });
+    await env.advance(300); env.T.loaded(1430); await env.advance(1500);
+    assert.strictEqual(env.S.Store.getRecord(env.clone({ tmdb: '1429', season: 4, episode: 1 }), 'aniskip', 'L1430'), null, 'частичный сбой не попал в кэш');
+    env.T.destroy();
+    failAny = false;
+    play(env, [{ title: 'Ep 1', season: 4, episode: 1, url: 'https://cdn.example/a.mp4' }], 0, { card: AOT });
+    await env.advance(300); env.T.loaded(1430); await env.advance(1500);
+    assert.deepStrictEqual(J(env.S.Controller._segments).map((s) => [s.type, s.start, s.end]), [['intro', 70, 160]], 'следующий запуск получил заставку');
+});
+
+test('залипший keydown Enter (без keyup) до появления кнопки не блокирует короткое нажатие OK на кнопке пропуска (AUD-09)', async () => {
+    const env = gotEnv();
+    await startGot(env);
+    await env.playTo(100, 100.25);
+    env.T.key(OK, 'keydown'); // keyup съеден внешним окном/фокусом
+    await env.playTo(437, 437.5);
+    assert.ok(env.button() && env.button().visible);
+    env.T.key(OK, 'keydown');
+    await env.advance(50);
+    assert.strictEqual(env.T.key(OK, 'keyup'), true, 'короткое нажатие OK сработало');
+    assert.deepStrictEqual(J(env.log.seeks), [531]);
+});
+
+test('неполная карточка не-аниме (нет genres -> isAnime null): пустой ответ ARM не ставит ложный Health «работает» для Aniskip (AUD-11)', async () => {
+    const env = setup();
+    tidb(env, {});
+    env.on('arm.haglund.dev/api/v2/themoviedb?id=1399', { status: 404, body: [] }, { cors: '*' });
+    const partialCard = { id: 1399, name: 'Game of Thrones', number_of_seasons: 8, source: 'tmdb' };
+    play(env, [ep(1)], 0, { card: partialCard });
+    await env.advance(300); env.T.loaded(3700); await env.advance(1500);
+    assert.strictEqual(env.S.Health.get('arm').st, 'empty');
+    assert.strictEqual(env.S.Health.get('aniskip'), null, 'к api.aniskip.com не обращались — статус остаётся «ещё не запрашивался»');
+});
+
+test('Subs.detect прерывает скачивание слишком больших субтитров (> 2 МБ) без зависания (AUD-12)', async () => {
+    const env = gotEnv({ tidb: { S1E1: { intro: [] } } });
+    const bigAss = '[Events]\n' + ('Dialogue: 0,0:01:00.00,0:01:05.00,Default,,0,0,0,,' + 'a'.repeat(200) + '\n').repeat(12000);
+    env.on('cdn.example/subs/huge.ass', { status: 200, text: bigAss }, { cors: '*' });
+    await startGot(env, 0, { customSubs: [{ label: 'Huge ASS', format: 'ass', url: 'https://cdn.example/subs/huge.ass' }] });
+    await env.advance(2000);
+    assert.strictEqual(env.S.Controller._detect, 'none', 'слишком большой файл субтитров отклонён');
+    assert.strictEqual(env.errors.length, 0);
+});
+
+test('AudioDet: повторный запуск на том же <video> после destroy() не вызывает InvalidStateError и не глушит звук (AUD-13)', async () => {
+    const env = setup();
+    const bound = new Set();
+    let activeDestConnected = false;
+    env.W.AudioContext = function MockAudioContext() {
+        const ctx = this;
+        this.state = 'running';
+        this.destination = { kind: 'destination' };
+        this.resume = function () { ctx.state = 'running'; return Promise.resolve(); };
+        this.close = function () { ctx.state = 'closed'; activeDestConnected = false; return Promise.resolve(); };
+        this.createMediaElementSource = function (el) {
+            if (bound.has(el)) throw new Error('InvalidStateError: HTMLMediaElement already connected');
+            bound.add(el);
+            return {
+                connect: function (target) { if (target === ctx.destination) activeDestConnected = true; },
+                disconnect: function (target) { if (!target || target === ctx.destination) activeDestConnected = false; }
+            };
+        };
+        this.createAnalyser = function () {
+            return { fftSize: 2048, frequencyBinCount: 16, connect: function () {}, disconnect: function () {},
+                getByteFrequencyData: function (arr) { for (let i = 0; i < arr.length; i++) arr[i] = 100; } };
+        };
+    };
+    const video = env.T.setVideo({ duration: 1420, currentTime: 0 });
+    Object.setPrototypeOf(env.W.HTMLMediaElement.prototype, env.T.El.prototype);
+    Object.setPrototypeOf(video, env.W.HTMLMediaElement.prototype);
+    const p1 = env.S.AudioDet.detect(video, () => true);
+    await env.advance(1500);
+    assert.strictEqual(activeDestConnected, true, 'звук подключён к destination');
+    env.S.AudioDet.destroy();
+    await p1;
+    assert.strictEqual(activeDestConnected, true, 'после destroy() звук живого <video> не оборван');
+    assert.notStrictEqual(env.S.AudioDet._context && env.S.AudioDet._context.state, 'closed', 'контекст привязанного <video> не закрыт');
+    const p2 = env.S.AudioDet.detect(video, () => true);
+    await env.advance(1500);
+    env.S.AudioDet.destroy();
+    await p2;
+    assert.strictEqual(bound.size, 1, 'createMediaElementSource вызван ровно 1 раз для того же <video>');
+    assert.ok(!env.log.console.some((l) => /AudioDetector connect error/.test(l)), env.log.console.join(' | '));
+});
+
+test('статистика не задваивается при фоллбэке на кнопку после 3 неудачных auto-seek; seekTo(-1) при duration=NaN использует seekable (AUD-16)', async () => {
+    const env = await startSrcAuto();
+    await env.playTo(0.3, 4.55); // 3 неудачные попытки auto-seek -> кнопка
+    assert.strictEqual(env.button() && env.button().label, 'Пропустить заставку');
+    env.T.press(OK);
+    assert.strictEqual(env.S.Stats.get().count, 1, 'пропуск одного и того же сегмента учтён ровно 1 раз');
+
+    const env2 = setup();
+    env2.T.playerDom();
+    env2.L.PlayerVideo.to = null;
+    const v = env2.T.setVideo({ duration: NaN, currentTime: 10 });
+    v.seekable = env2.run('({ length: 1, start: function () { return 0; }, end: function () { return 3600; } })');
+    env2.S.goNext(); // без плейлиста и PlayerPanel.to_end -> seekTo(-1)
+    env2.L.PlayerPanel.listener = null;
+    env2.S.goNext();
+    assert.strictEqual(v.currentTime, 3597, 'seekTo(-1) при duration=NaN перематывает к seekableEnd - 3');
+});
+
+test('sharedFfp учитывает смену авторизации в ключе и очищается через Controller.clearMemory() (AUD-17)', async () => {
+    const env = gotEnv();
+    const H = 'b'.repeat(40);
+    let hits = 0;
+    env.on('torrserver.test:8090/ffp/' + H + '/0', (req) => {
+        hits++;
+        return req.headers.Authorization ? { status: 200, body: { chapters: [] } } : { status: 401, text: 'Unauthorized' };
+    }, { cors: '*' });
+    const ffp = env.S.sharedFfp();
+    const p1 = ffp.get('http://torrserver.test:8090', H, 0, null);
+    await env.advance(20);
+    const r1 = await p1;
+    assert.strictEqual(r1.status, 401);
+    const p2 = ffp.get('http://torrserver.test:8090', H, 0, 'Basic dTpw');
+    await env.advance(20);
+    const r2 = await p2;
+    assert.strictEqual(r2.status, 200, 'с новым заголовком Authorization запрос не берёт старый 401 из кэша');
+    assert.strictEqual(hits, 2);
+    env.S.Controller.clearMemory();
+    assert.deepStrictEqual(J(Object.keys(ffp._p)), [], 'глобальная очистка памяти очищает и кэш ffprobe');
+});
+
+test('прогресс отсчёта через GPU transform scaleX, конечный поллинг boot(), единый Logic.isSeriesCard и модуль LampaNative (AUD-18)', async () => {
+    const env = gotEnv();
+    assert.ok(env.S.LampaNative && typeof env.S.LampaNative.hookStart === 'function', 'модуль LampaNative выделен');
+    env.S.Smart.rememberSkip('1399', 'intro');
+    await startGot(env);
+    await env.playTo(437, 437.25);
+    const prog = env.W.document.querySelector('.skip-intro-progress');
+    assert.ok(prog, 'элемент прогресса создан');
+    await env.advance(50);
+    assert.strictEqual(prog.style.transform, 'scaleX(1)', 'анимация через GPU transform scaleX(1)');
+    assert.strictEqual(prog.style.webkitTransform, 'scaleX(1)', 'префикс webkitTransform задан');
+
+    // Карточка сериала с title и first_air_date (без name): одинаково считается сериалом в плеере и в меню
+    const weirdCard = env.clone({ id: 777, title: 'Weird Series', first_air_date: '2024-01-01', source: 'tmdb' });
+    assert.strictEqual(env.S.Logic.isSeriesCard(weirdCard), true);
+    const items = env.S.Menu.seriesItems(weirdCard, 'content');
+    assert.strictEqual(items[0].subtitle, 'Только для этого сериала');
+
+    // Конечный поллинг boot() вне Lampa: таймеры останавливаются сами
+    const bare = createEnv({ appready: false });
+    delete bare.W.Lampa;
+    bare.load('autoskip');
+    await bare.advance(90000);
+    assert.strictEqual(bare.T.clock.count(), 0, 'поллинг ожидания Lampa завершился по лимиту попыток');
+});
+
 run('autoskip ' + PKG.version + ' — сценарии в плеере');

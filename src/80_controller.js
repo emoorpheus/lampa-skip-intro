@@ -2,6 +2,7 @@
     // ---------- Контроллер: одна сессия воспроизведения ----------
     var PREFETCH_DELAY = 1e4;       // мс после старта серии: предзагрузка таймкодов следующей серии
     var IMDB_WAIT = 3e3;            // мс: сколько ждать imdb_id из TMDB (через Lampa) до запуска загрузки
+    var DURATION_WAIT = 3500;       // мс: сколько ждать длительность видео до запроса без неё (после 500 мс защиты от старого элемента)
     var MIN_MOVIE = 1200;           // с: короче — не фильм (трейлер, ролик), плагин молчит
     var MIN_EPISODE = 60;           // с: короче — не серия
     var YOUTUBE_RE = /(?:youtube\.com|youtu\.be)\//i;
@@ -29,14 +30,11 @@
         _detect: '',
         _active: null,
         _skipped: {},
+        _counted: {},
         _dismissed: {},
         _marksAt: 0,
         _marks: null,       // что с отметками на шкале: { st: drawn | lampa | noduration | nohost | short, n, has }
         _lampaSegs: [],     // сегменты, которые Lampa получила от источника видео (плагин в ожидании 'lampa') — для отметок
-        _lampaRaw: null,    // data.segments, по которым пропускает Lampa (от источника или от плагина в режиме передачи)
-        _helpSeen: {},      // сегменты Lampa, в которые уже входили (Lampa пробует пропустить каждый один раз)
-        _help: null,        // своя перемотка вместо неудавшейся у Lampa: { start, end, at, n }
-        _helped: 0,
         _source: null,      // data.segments от источника видео, которые пропускает плагин (Lampa их не получила)
         _seek: null,        // проверка своей перемотки: { k, target, from, first, at, n }
         _waitReady: {},     // автопропуск ждёт готовности видео: ключ сегмента -> с какого момента
@@ -59,13 +57,13 @@
             function on(listener, name, fn) {
                 try { if (listener && typeof listener.follow === 'function') listener.follow(name, fn); } catch (e) {}
             }
-            this._hookStart();
+            LampaNative.hookStart(function (data) { return self._sourceFor(data); });
             on(Lampa.Player.listener, 'create', function (e) { self._onCreate(e); });
             on(Lampa.Player.listener, 'start', function (data) { self._onPlayerStart(data); });
             on(Lampa.Player.listener, 'destroy', function () { self._onDestroy(); });
             if (Lampa.PlayerVideo) {
                 on(Lampa.PlayerVideo.listener, 'timeupdate', function (e) { self._onTimeUpdate(e); });
-                on(Lampa.PlayerVideo.listener, 'loadeddata', function () { self._drawMarks(true); });
+                on(Lampa.PlayerVideo.listener, 'loadeddata', function () { self._dataLoaded = true; self._drawMarks(true); });
             }
             if (Lampa.PlayerPlaylist) on(Lampa.PlayerPlaylist.listener, 'set', function () { self._schedulePrefetch(); });
             this._initHdr();
@@ -98,6 +96,8 @@
             this._segLog = '';
             this._post = null;
             this._duration = 0;
+            this._dataLoaded = false;
+            this._durPromise = null;
             this._mode = 'default';
             this._idle = '';
             this._native = false;
@@ -106,14 +106,12 @@
             this._detect = '';
             this._active = null;
             this._skipped = {};
+            this._counted = {};
             this._dismissed = {};
             this._marksAt = 0;
             this._marks = null;
             this._lampaSegs = [];
-            this._lampaRaw = null;
-            this._helpSeen = {};
-            this._help = null;
-            this._helped = 0;
+            LampaNative.reset(null);
             this._source = null;
             this._seek = null;
             this._waitReady = {};
@@ -195,8 +193,7 @@
                 torr: Torr.target(data),
                 key: null
             };
-            var series = !!(card.name && !card.title) || !!card.number_of_seasons || !!card.first_air_date;
-            if (se.season !== null && se.episode !== null) series = true;
+            var series = Logic.isSeriesCard(card, se);
             if (series) {
                 if (se.season === null || se.episode === null) return null;
                 ctx.season_hint = Logic.seasonHint(card, se.season);
@@ -271,33 +268,6 @@
             return has;
         },
 
-        // ---------- Таймкоды от источника видео — по настройкам плагина ----------
-        // Источник видео (балансер) передаёт таймкоды в data.segments, и их пропускает Lampa по своим настройкам. Плагин
-        // берёт их себе: на время рассылки 'start' Lampa получает пустые сегменты (её Segments.set берёт из data.segments
-        // только массивы, app.min.js L21269-21315), исходные плагин читает из _skip_intro_source, после рассылки data.segments
-        // возвращается как было. 'start' рассылается только для встроенного плеера (play -> lauch, L36338-36348): внешние плееры
-        // (Android, Apple TV) запускаются раньше и получают data.segments как есть (start$6, L36148-36254). Обработчик Lampa
-        // подписан раньше плагина, поэтому подмена — в send
-        _hookStart: function () {
-            var self = this, l = Lampa.Player && Lampa.Player.listener;
-            if (!l || typeof l.send !== 'function' || l.send.__skipIntro) return;
-            var send = l.send;
-            var hooked = function (type, data) {
-                var raw = null;
-                if (type === 'start') {
-                    try { raw = self._sourceFor(data); } catch (e) { raw = null; }
-                    if (raw) data.segments = { skip: [], ad: [], _skip_intro_source: raw };
-                }
-                try {
-                    return send.apply(this, arguments);
-                } finally {
-                    if (raw && data.segments && data.segments._skip_intro_source === raw) data.segments = raw;
-                }
-            };
-            hooked.__skipIntro = true;
-            l.send = hooked;
-        },
-
         // Таймкоды источника, которые берёт плагин. Не берёт: плагин выключен, включена передача таймкодов в Lampa
         // (тогда всё как раньше — пропускает Lampa), видео не серия и не фильм (или фильмы в настройках выключены)
         _sourceFor: function (data) {
@@ -369,7 +339,7 @@
                 log('Video source segments are skipped by the plugin settings (Lampa got none):', this._segText(Logic.fromLampaSegments(source)));
             }
             this._native = !!(data && data.segments && data.segments._skip_intro);
-            if (this._native || hasNativeSegments(data)) this._lampaRaw = data.segments;
+            if (this._native || hasNativeSegments(data)) LampaNative.reset(data.segments);
             if (!this._native && hasNativeSegments(data)) {
                 log('Lampa has its own skip segments for this video — plugin stays idle');
                 this._setIdle('lampa');
@@ -383,12 +353,26 @@
             this._load();
         },
 
+        _waitDur: function (isCurrent) {
+            if (this._durPromise) return this._durPromise;
+            var self = this;
+            this._durPromise = delay(500).then(function () {
+                if (!isCurrent()) return 0;
+                return Net.waitDuration(isCurrent, DURATION_WAIT, function () { return self._dataLoaded; });
+            }).then(function (d) {
+                if (d && isCurrent()) self._lastDuration = d;     // для кэша на 'create' следующего запуска
+                return d;
+            });
+            return this._durPromise;
+        },
+
         _load: function () {
             var self = this, ctx = this._ctx, session = this._session;
             function isCurrent() { return self._session === session; }
             this._records = {};
             this._loadDone = false;
             this._detect = '';
+            this._durPromise = null;
             // imdb_id нужен только IntroDB/IntroHater: остальные источники стартуют сразу, не дожидаясь TMDB
             var imdbP = this._ensureImdb(ctx).then(function (id) {
                 if (isCurrent() && !id) log('No imdb_id for', ctx.key, '— IntroDB/IntroHater skipped');
@@ -403,12 +387,7 @@
                     imdb: waitImdb ? imdbP : null,
                     // длительность берём не сразу: на 'start' элемент видео ещё может отдавать старую
                     duration: function () { return 0; },
-                    waitDuration: function () {
-                        return delay(500).then(function () { return isCurrent() ? Net.waitDuration(isCurrent) : 0; }).then(function (d) {
-                            if (d && isCurrent()) self._lastDuration = d;     // для кэша на 'create' следующего запуска
-                            return d;
-                        });
-                    },
+                    waitDuration: function () { return self._waitDur(isCurrent); },
                     drop: function (id) {
                         if (isCurrent()) self._ids = self._ids.filter(function (x) { return x !== id; });
                     },
@@ -445,7 +424,7 @@
             });
             if (!need.intro && !need.credits) return;
             this._detect = 'run';
-            Net.waitDuration(isCurrent).then(function (dur) {
+            this._waitDur(isCurrent).then(function (dur) {
                 if (!isCurrent()) return;
                 var variant = dur ? 'L' + Logic.bucket(dur) : '', cached = Store.getRecord(ctx, 'det', variant);
                 if (cached) {
@@ -533,7 +512,17 @@
                 log('Segments:', segLog, dur ? '| length ' + Math.round(dur) + ' s' : '');
             }
             this._combined = c;
-            this._post = c.post && c.post.start >= 0 ? { start: Math.max(0, c.post.start + s.shift), end: c.post.end ? c.post.end + s.shift : 0 } : null;
+            var postShift = s.shift;
+            for (var pi = 0; pi < segs.length; pi++) {
+                if (segs[pi].type === 'credits' && typeof segs[pi].shift === 'number') { postShift = segs[pi].shift; break; }
+            }
+            if (c.post && c.post.start >= 0) {
+                var ps = Math.max(0, round3(c.post.start + postShift));
+                var pe = c.post.end ? round3(c.post.end + postShift) : 0;
+                this._post = (!c.post.end || pe > ps) ? { start: ps, end: Math.max(0, pe) } : null;
+            } else {
+                this._post = null;
+            }
             this._segments = segs;
             if (this._active) {
                 var still = this._byKey(this._active.k);
@@ -563,7 +552,7 @@
             if (!force && t - this._marksAt < 5000) return;
             this._marksAt = t;
             if (this._idle === 'lampa') return this._drawLampaMarks();
-            if (this._native && this._lampaMarksOk()) {
+            if (this._native && LampaNative.marksOk()) {
                 Marks.clear();
                 return this._marksState('lampa');
             }
@@ -584,7 +573,7 @@
         // а сегменты остаются как есть (Segments.adjust без длины их не пересчитывает) — тогда их рисует плагин
         _drawLampaMarks: function () {
             if (!this._lampaSegs.length) return;
-            if (this._lampaMarksOk()) {
+            if (LampaNative.marksOk()) {
                 Marks.clear();
                 return this._marksState('lampa');
             }
@@ -595,20 +584,6 @@
             }
             var n = Marks.draw(this._lampaSegs, dur, true);
             this._marksState(n < 0 ? 'nohost' : 'drawn', n, dur);
-        },
-
-        // Режим «Отдавать таймкоды в Lampa»: Lampa 3.4.4 рисует свои отметки только на 'loadeddata' и при смене сегментов,
-        // с длиной из video.duration; если длина тогда была неизвестна, ширина отметок 0 — тогда рисуем свои.
-        // Без стилей сегментов (нет position: absolute) отметки Lampa тоже не видны — тогда тоже рисуем свои
-        _lampaMarksOk: function () {
-            try {
-                var list = document.querySelectorAll('.player-panel__timeline-segments .player-panel__timeline-segment');
-                for (var i = 0; i < list.length; i++) {
-                    if (!(parseFloat(list[i].style.width) > 0)) continue;
-                    if (!window.getComputedStyle || window.getComputedStyle(list[i]).position === 'absolute') return true;
-                }
-            } catch (e) {}
-            return false;
         },
 
         // Для «Источников» в меню плеера и журнала: почему отметок нет на шкале (одна запись на изменение)
@@ -632,59 +607,15 @@
             return m.st === 'noduration' || m.st === 'nohost' || m.st === 'lampa' ? tr('marks_' + m.st) : '';
         },
 
-        // Встроенный пропуск Lampa 3.4.4: при входе в сегмент Lampa один раз отмечает его просмотренным и ставит
-        // video.currentTime = Math.min(video.duration, конец сегмента) (app.min.js L21276-21283, L25002-25005). Пока длина
-        // видео неизвестна (NaN), это ошибка «non-finite», и сегмент так и остаётся непропущенным. Тогда перематывает плагин —
-        // только если в настройках Lampa для пропуска выбрано «автоматически» (то же условие, что у самой Lampa)
-        _helpLampaSkip: function () {
-            var v = getVideo(), h = this._help;
-            if (!v || !this._lampaRaw) return;
-            var t = v.currentTime;
-            if (!(t >= 0)) return;
-            if (h) {                                    // проверяем свою перемотку
-                if (t >= h.end - 1) {
-                    log('Plugin skip worked, position', fmtTime(t));
-                    this._help = null;
-                } else if (t < h.start - 1) {
-                    this._help = null;                  // перемотали назад — не мешаем
-                } else if (now() - h.at >= 1000) {
-                    if (h.n >= 3) {
-                        log('Plugin skip did not work after', h.n, 'attempts, position', fmtTime(t));
-                        this._help = null;
-                    } else {
-                        h.n++;
-                        h.at = now();
-                        seekTo(h.end);
-                    }
-                }
-                return;
-            }
-            var seg = Logic.lampaSkipAt(this._lampaRaw, t);
-            if (!seg) return;
-            var key = seg.start + '-' + seg.end;
-            if (this._helpSeen[key]) return;
-            this._helpSeen[key] = true;
-            if (!(typeof v.duration === 'number' && isNaN(v.duration))) return;    // длина известна — Lampa перемотает сама
-            var mode = 'auto';      // как Lampa (L25002-25003): своя настройка у рекламы и у остальных сегментов
-            try { mode = Lampa.Storage.get('player_segments_' + (seg.type === 'ad' ? 'ad' : 'skip'), 'auto'); } catch (e) {}
-            if (mode !== 'auto' || seg.end - t < 1) return;
-            log('Lampa\'s built-in skip cannot work while the video length is unknown (' + seg.type + ' ' + fmtTime(seg.start) + '\u2013' +
-                fmtTime(seg.end) + ') — plugin skips to', fmtTime(seg.end));
-            this._help = { start: seg.start, end: seg.end, at: now(), n: 1 };
-            this._helped++;
-            seekTo(seg.end);
-            lampaSkippedBell();                     // как после удачного пропуска самой Lampa — без отдельного сообщения плагина
-        },
-
         // ---------- Воспроизведение ----------
         _onTimeUpdate: function (e) {
             if (this._idle === 'lampa') {           // пропускает Lampa; следим за её отметками и за её пропуском
-                this._helpLampaSkip();
+                LampaNative.tick();
                 return this._drawMarks(false);
             }
             if (!this._ctx || this._idle) return;
             if (this._native) {                     // пропуском занимается Lampa; проверяем её отметки и её пропуск
-                this._helpLampaSkip();
+                LampaNative.tick();
                 return this._drawMarks(false);
             }
             if (!Settings.isEnabled()) {
@@ -713,7 +644,7 @@
                 if (this._active) this._hideButton();
                 return;
             }
-            var seg = Logic.findSegment(segs, time);
+            var seg = this._inPost(time) ? null : Logic.findSegment(segs, time);
             if (!seg) {
                 this._dismissed = {};
                 if (this._active) this._hideButton();
@@ -735,11 +666,19 @@
             return Logic.isTail(seg, dur, Logic.chainEnd(seg, this._enabled(), null));
         },
 
-        // Сцена после титров (IntroDB post_credits): хвост не пропускаем дальше её начала
-        _postFor: function (seg, dur) {
+        _inPost: function (time) {
+            var p = this._post;
+            if (!p || typeof time !== 'number') return false;
+            return time >= p.start && (p.end > p.start ? time < p.end : time < p.start + 5);
+        },
+
+        // Сцена после титров (IntroDB post_credits): хвост не пропускаем дальше её начала (и не перематываем к ней назад, если она уже позади)
+        _postFor: function (seg, dur, time) {
             var p = this._post;
             if (!p || !seg || (seg.type !== 'credits' && seg.type !== 'preview')) return null;
             if (p.start < seg.start || (dur && p.start >= dur - 1)) return null;
+            var t = typeof time === 'number' ? time : videoTime();
+            if (t >= p.start - 0.5) return null;
             return p;
         },
 
@@ -895,6 +834,12 @@
             seekTo(h.target);
         },
 
+        _addStat: function (seg, saved) {
+            if (!seg || this._counted[seg.k]) return;
+            this._counted[seg.k] = true;
+            Stats.add(seg.type, saved);
+        },
+
         // -> 'seek' | 'post' | 'to_end' | 'next' | 'end'
         _doSkip: function (seg, auto) {
             this._skipped[seg.k] = true;
@@ -906,21 +851,21 @@
             var end = tailLike ? Logic.chainEnd(seg, this._enabled(), null) : seg.end;
             try {
                 if (tailLike && Logic.isTail(seg, dur, end)) {
-                    var post = this._postFor(seg, dur);
+                    var post = this._postFor(seg, dur, t);
                     if (post) {
                         this._seekChecked(seg, post.start, t);
-                        Stats.add(seg.type, post.start - t);
+                        this._addStat(seg, post.start - t);
                         log('Skip', seg.type, '-> post-credits scene at', post.start, auto ? '(auto)' : '(manual)');
                         return 'post';
                     }
-                    Stats.add(seg.type, dur ? dur - t : 0);
+                    this._addStat(seg, dur ? dur - t : 0);
                     how = goNext();
                     log('Skip', seg.type, 'at the end of the episode ->', how, auto ? '(auto)' : '(manual)');
                     return how;
                 }
                 var target = dur ? Math.min(end, dur) : end;
                 this._seekChecked(seg, target, t);
-                Stats.add(seg.type, target - t);
+                this._addStat(seg, target - t);
                 log('Skipped', seg.type, 'to', target, auto ? '(auto)' : '(manual)');
                 return 'seek';
             } catch (e) {
@@ -969,6 +914,11 @@
             if (!tmdb) {
                 this._prefetched = {};
                 this._imdb = {};
+                var ffp = window.__lampa_ffp__;
+                if (ffp) {
+                    if (typeof ffp.clear === 'function') ffp.clear();
+                    else if (isObj(ffp._p)) { ffp._p = {}; if (Array.isArray(ffp._order)) ffp._order = []; }
+                }
                 return;
             }
             var id = String(tmdb), p1 = CACHE_PREFIX + id + '_s', p2 = CACHE_PREFIX + 'm' + id;
@@ -985,11 +935,19 @@
             clearTimeout(this._prefetchTimer);
             this._prefetchTimer = null;
             this._teardownUI();
+            AudioDet.destroy();
             this._records = {};
             this._combined = null;
             this._segments = [];
+            this._segLog = '';
             this._post = null;
+            this._skipped = {};
+            this._counted = {};
             this._dismissed = {};
+            this._seek = null;
+            this._waitReady = {};
+            this._noAuto = {};
+            this._dropLogged = {};
             this._idle = '';
             this._mode = Series.get(this._ctx.tmdb).mode;
             if (this._mode === 'off') return this._setIdle('series');
@@ -1012,7 +970,7 @@
         describe: function () {
             var ctx = this._ctx, self = this;
             if (!ctx) return '';
-            var helped = this._helped ? '. ' + tr('desc_helped', { n: this._helped }) : '';
+            var helped = LampaNative.helped ? '. ' + tr('desc_helped', { n: LampaNative.helped }) : '';
             if (this._idle === 'lampa') {
                 var mk = this._marksText();
                 return tr('desc_lampa') + helped + (mk ? '. ' + mk : '');

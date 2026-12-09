@@ -26,8 +26,25 @@
                     finish(netError('timeout'));
                     try { xhr.abort(); } catch (e) {}
                 }, opts.timeout || NET_TIMEOUT);
+                if (opts.maxBytes > 0) {
+                    xhr.onprogress = function (ev) {
+                        if (!done && ev && ev.loaded > opts.maxBytes) {
+                            finish(netError('format', 0, 'response too large'));
+                            try { xhr.abort(); } catch (e) {}
+                        }
+                    };
+                }
                 xhr.onreadystatechange = function () {
-                    if (xhr.readyState !== 4 || done) return;
+                    if (done) return;
+                    if (opts.maxBytes > 0 && (xhr.readyState === 3 || xhr.readyState === 4)) {
+                        var rawLen = xhr.responseText ? xhr.responseText.length : 0;
+                        if (rawLen > opts.maxBytes) {
+                            finish(netError('format', 0, 'response too large'));
+                            try { xhr.abort(); } catch (e) {}
+                            return;
+                        }
+                    }
+                    if (xhr.readyState !== 4) return;
                     var status = xhr.status, text = xhr.responseText || '';
                     if (!status) return finish(netError('network'));
                     finish(null, { status: status, text: text, json: opts.raw ? null : Net.parse(text) });
@@ -48,8 +65,8 @@
             opts.body = body;
             return this.request('POST', url, opts);
         },
-        text: function (url, timeout) {
-            return this.request('GET', url, { raw: true, timeout: timeout }).then(function (r) {
+        text: function (url, timeout, maxBytes) {
+            return this.request('GET', url, { raw: true, timeout: timeout, maxBytes: maxBytes || 0 }).then(function (r) {
                 if (r.status < 200 || r.status >= 300) throw httpFail(r.status);
                 return r.text;
             });
@@ -100,14 +117,14 @@
             return proxy + url;
         },
 
-        waitDuration: function (isCurrent, maxMs) {
+        waitDuration: function (isCurrent, maxMs, giveUp) {
             return new Promise(function (resolve) {
                 var tries = 0, limit = Math.ceil((maxMs || 15000) / 250);
                 (function check() {
                     if (isCurrent && !isCurrent()) return resolve(0);
                     var d = videoDuration();
                     if (d) return resolve(d);
-                    if (++tries >= limit) return resolve(0);
+                    if ((giveUp && giveUp()) || ++tries >= limit) return resolve(0);
                     setTimeout(check, 250);
                 })();
             });
@@ -123,8 +140,12 @@
                 v: 1,
                 _p: {},
                 _order: [],
+                clear: function () {
+                    this._p = {};
+                    this._order = [];
+                },
                 get: function (base, hash, index, auth, timeout) {
-                    var key = (base + '|' + hash + '|' + index).toLowerCase(), cache = this._p, order = this._order;
+                    var key = (base + '|' + hash + '|' + index).toLowerCase() + (auth ? '|' + auth : ''), cache = this._p, order = this._order;
                     if (cache[key]) return cache[key];
                     var p = new Promise(function (resolve) {
                         var xhr, done = false, timer;
@@ -263,7 +284,7 @@
             fetch: function (ctx) {
                 var url = this.url(ctx), how = this.transport(), p;
                 if (how === 'android') p = Net.native(url);
-                else if (how === 'proxy') p = Net.get(Net.applyProxy(Settings.introdbProxy(), url));
+                else if (how === 'proxy') p = Net.get(Net.applyProxy(Settings.introdbProxy(), url), { timeout: 9e3 });
                 else p = Net.get(url);
                 return p.then(function (r) { return Logic.parseIntroDB(r.status, r.json); });
             }
@@ -459,7 +480,9 @@
             return Promise.all(reqs).then(function (r) {
                 if (fails === reqs.length) throw last || netError('network');
                 var exact = r.length > 1 ? r[0].s : [], any = r.length > 1 ? r[1].s : r[0].s;
-                return { found: r[0].found || (r[1] && r[1].found), s: Logic.combineAniskip(exact, any) };
+                var found = r[0].found || (r[1] && r[1].found), s = Logic.combineAniskip(exact, any);
+                if (!found && !s.length && fails > 0) throw last || netError('network');
+                return { found: found, s: s };
             });
         },
 

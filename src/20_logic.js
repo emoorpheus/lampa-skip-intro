@@ -162,16 +162,18 @@
             var s = String(text === undefined || text === null ? '' : text);
             s = s.replace(/\b[a-z][a-z0-9+.\-]{1,15}:\/\/[^\s"'<>]+/gi, '<url>')
                 .replace(/\bmagnet:\?[^\s"'<>]+/gi, '<url>')
+                .replace(/(^|[\s(="'])\/\/[a-z0-9.\-]+(?::\d{1,5})?\/[^\s"'<>]*/gi, '$1<url>')
                 .replace(/[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/g, '<email>')
                 .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '<ip>')
                 .replace(/\[[0-9a-f:]{6,}\](?::\d{1,5})?/gi, '<ip>')
                 .replace(/\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b/gi, '<ip>')
-                .replace(/(^|[\s(=,])(?:(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?=$|[\s),;])/gi, '$1<ip>')
+                .replace(/(^|[\s(=,"'])(?:(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?=$|[\s),;"'\/])/gi, '$1<ip>')
                 .replace(/\blocalhost(?::\d{1,5})?\b/gi, '<host>')
                 .replace(/\b[\w.\-]+\.(?:local|lan|home|internal|localdomain)(?::\d{1,5})?\b/gi, '<host>')
                 .replace(/[^\s"'<>\/\\|]*\.(?:mkv|mp4|m4v|avi|ts|m2ts|mts|mov|webm|wmv|flv|mpe?g|m3u8?|mpd|srt|vtt|ass|ssa|sub|idx|sup|torrent)\b/gi, '<file>')
-                .replace(/(^|[\s(=])(?:\/|[a-z]:\\)[^\s"'<>]+/gi, '$1<path>')
-                .replace(/\b(api[_\-]?key|access[_\-]?token|token|password|passwd|secret|authorization|auth)(\s*[=:]\s*)[^\s&;,"']+/gi, '$1$2<hidden>')
+                .replace(/(^|[\s(="'])(?:\/|[a-z]:\\+)[^\s"'<>]+/gi, '$1<path>')
+                .replace(/\b(api[_\-]?key|access[_\-]?token|token|password|passwd|secret|authorization|auth)(["']?\s*[=:]\s*["']?)(?:(?:basic|bearer|digest|token)\s+)?[^\s&;,"'}]+/gi, '$1$2<hidden>')
+                .replace(/\b(bearer|basic)\s+[A-Za-z0-9+\/_.\-=]{8,}/gi, '$1 <hidden>')
                 .replace(/\b(key=)[^\s&;,"']+/gi, '$1<hidden>')
                 .replace(/\b[0-9a-f]{32,}\b/gi, '<hash>')
                 .replace(/[A-Za-z0-9+\/_\-]{40,}={0,2}/g, '<id>');
@@ -487,6 +489,12 @@
             return String(card.source).replace(/[^A-Za-z0-9]/g, '') + '-' + String(card.id).replace(/[^A-Za-z0-9]/g, '');
         },
 
+        isSeriesCard: function (card, se) {
+            if (se && se.season !== null && se.episode !== null) return true;
+            if (!card) return false;
+            return !!(card.name && !card.title) || !!card.number_of_seasons || !!card.first_air_date;
+        },
+
         // ---------- Кэш ----------
         episodeKey: function (ctx) {
             if (!ctx || !ctx.tmdb) return null;
@@ -501,8 +509,9 @@
         },
 
         isFresh: function (rec, src, now) {
-            return !!rec && typeof rec.t === 'number' && (rec.st === 'ok' || rec.st === 'empty') &&
-                now - rec.t <= this.recordTtl(src, rec.st) && rec.t <= now + DAY;
+            if (!rec || typeof rec.t !== 'number' || (rec.st !== 'ok' && rec.st !== 'empty')) return false;
+            if (now < CLOCK_MIN) return true;
+            return now - rec.t <= this.recordTtl(src, rec.st) && rec.t <= now + DAY;
         },
 
         // Запись источника с нужным вариантом; для 'L<длина>' — ближайшая по длине в пределах BUCKET_NEAR
@@ -556,20 +565,22 @@
 
         // entries: [{ key, value }] -> { drop: [ключи], rewrite: { ключ: строка } }
         cleanupPlan: function (entries, now, limit) {
-            var drop = [], rewrite = {}, keep = [], i;
+            var drop = [], rewrite = {}, keep = [], clockOk = now >= CLOCK_MIN, i;
             for (i = 0; i < entries.length; i++) {
                 var e = entries[i], obj = null;
                 if (this.isOldKey(e.key)) { drop.push(e.key); continue; }
                 if (!this.isOwnKey(e.key)) continue;
                 try { obj = JSON.parse(e.value); } catch (err) {}
-                if (!isObj(obj) || typeof obj.t !== 'number' || obj.t > now + DAY) { drop.push(e.key); continue; }
-                if (KEY_EPISODE_RE.test(e.key)) {
-                    var pr = this.pruneEntry(obj, now);
-                    if (!pr.left) { drop.push(e.key); continue; }
-                    if (pr.changed) rewrite[e.key] = JSON.stringify(obj);
-                } else if (now - obj.t > this.auxTtl(e.key, obj)) {
-                    drop.push(e.key);
-                    continue;
+                if (!isObj(obj) || typeof obj.t !== 'number' || (clockOk && obj.t > now + DAY)) { drop.push(e.key); continue; }
+                if (clockOk) {
+                    if (KEY_EPISODE_RE.test(e.key)) {
+                        var pr = this.pruneEntry(obj, now);
+                        if (!pr.left) { drop.push(e.key); continue; }
+                        if (pr.changed) rewrite[e.key] = JSON.stringify(obj);
+                    } else if (now - obj.t > this.auxTtl(e.key, obj)) {
+                        drop.push(e.key);
+                        continue;
+                    }
                 }
                 keep.push({ key: e.key, t: obj.t });
             }
@@ -589,10 +600,11 @@
         },
 
         parseSrtVtt: function (text) {
-            var cues = [], m;
-            text = String(text || '').replace(/\r\n?/g, '\n');
+            var cues = [], m, raw = String(text || '');
+            if (raw.length > SUB_MAX_BYTES) raw = raw.slice(0, SUB_MAX_BYTES);
+            raw = raw.replace(/\r\n?/g, '\n');
             var re = /(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})/g;
-            while ((m = re.exec(text)) !== null) {
+            while ((m = re.exec(raw)) !== null && cues.length < SUB_MAX_EVENTS) {
                 var a = this._time(m[1], m[2], m[3], m[4]), b = this._time(m[5], m[6], m[7], m[8]);
                 if (b > a) cues.push({ start: a, end: b });
             }
@@ -624,11 +636,18 @@
             return m ? this._time(m[1], m[2], m[3], m[4] || '0') : null;
         },
 
-        // ASS/SSA: [Events] с учётом строки Format
+        // ASS/SSA: [Events] с учётом строки Format (построчный обход без split на сотни тысяч строк и с лимитом размера)
         parseAss: function (text) {
-            var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n'), section = '', format = null, events = [];
-            for (var i = 0; i < lines.length; i++) {
-                var line = lines[i].replace(/^\uFEFF/, '');
+            var raw = String(text || '');
+            if (raw.length > SUB_MAX_BYTES) raw = raw.slice(0, SUB_MAX_BYTES);
+            var pos = 0, len = raw.length, section = '', format = null, events = [];
+            while (pos < len && events.length < SUB_MAX_EVENTS) {
+                var nl = raw.indexOf('\n', pos);
+                if (nl === -1) nl = len;
+                var end = nl > pos && raw.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+                var line = raw.slice(pos, end);
+                if (pos === 0 && line.charCodeAt(0) === 0xFEFF) line = line.slice(1);
+                pos = nl + 1;
                 var sec = /^\s*\[([^\]]+)\]\s*$/.exec(line);
                 if (sec) { section = sec[1].toLowerCase(); continue; }
                 if (section !== 'events') continue;

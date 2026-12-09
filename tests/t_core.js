@@ -731,4 +731,78 @@ test('отчёт: scrub убирает адреса, IP, хосты, e-mail, п�
     assert.strictEqual(s(undefined), '');
 });
 
+test('отчёт: scrub скрывает Authorization Basic/Bearer и секреты/пути/IPv6 внутри JSON (AUD-01)', () => {
+    const { L } = core();
+    const s = (x) => L.scrub(x);
+    assert.strictEqual(s('Authorization: Basic dXNlcjpwYXNz'), 'Authorization: <hidden>');
+    assert.strictEqual(s('Authorization: Bearer secret_tok_123'), 'Authorization: <hidden>');
+    const j = s(JSON.stringify({ password: 'mySecret123', Authorization: 'Bearer tok_xyz', path: '/opt/app/secret', ip: 'fe80::1', url: '//cdn.example.test/video?k=1' }));
+    assert.ok(!/mySecret123|tok_xyz|\/opt\/app|fe80::1|cdn\.example/.test(j), 'утечка в JSON: ' + j);
+});
+
+test('e2e/server.js: защита от Path Traversal (%2e%2e), битого URI и невалидного Range (AUD-02)', async () => {
+    const http = require('http');
+    const path = require('path');
+    const { spawn } = require('child_process');
+    const { ROOT } = require('./lib/harness');
+    const port = await new Promise((res) => { const srv = http.createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => res(p)); }); });
+    const proc = spawn(process.execPath, [path.join(ROOT, 'e2e', 'server.js'), String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const get = (rawPath, headers) => new Promise((res, rej) => {
+        const req = http.request({ host: '127.0.0.1', port, path: rawPath, method: 'GET', headers: headers || {} }, (rsp) => {
+            let body = ''; rsp.on('data', (c) => { body += c; }); rsp.on('end', () => res({ status: rsp.statusCode, headers: rsp.headers, body }));
+        });
+        req.on('error', rej); req.end();
+    });
+    try {
+        for (let i = 0; i < 40; i++) {
+            try { const r = await get('/ts/echo'); if (r.status === 200) break; } catch (e) {}
+            await new Promise((r) => setTimeout(r, 50));
+        }
+        const trav1 = await get('/%2e%2e/%2e%2e/package.json');
+        assert.strictEqual(trav1.status, 403, 'выход из / заблокирован: ' + trav1.status);
+        const trav2 = await get('/plugins/%2e%2e/package.json');
+        assert.strictEqual(trav2.status, 403, 'выход из /plugins/ заблокирован: ' + trav2.status);
+        const badUri = await get('/%E0%A4%A');
+        assert.strictEqual(badUri.status, 400, 'битый URI не роняет сервер: ' + badUri.status);
+        const badRange = await get('/plugins/SHA256SUMS', { Range: 'bytes=500-100' });
+        assert.strictEqual(badRange.status, 416, 'невалидный Range -> 416: ' + badRange.status);
+        const alive = await get('/plugins/SHA256SUMS');
+        assert.strictEqual(alive.status, 200, 'сервер продолжает работать');
+        assert.notStrictEqual(alive.headers['access-control-allow-origin'], '*', 'статика не открыта для чужих сайтов CORS *');
+    } finally {
+        proc.kill();
+    }
+});
+
+test('кэш при сбитых часах ТВ до синхронизации NTP (2021 год): Store.cleanup и getRecord/getAux не удаляют записи 2026 года (AUD-10)', () => {
+    const { env, S, P } = core();
+    const ctx = P({ tmdb: '1399', season: 1, episode: 1, movie: false });
+    S.Store.putRecord(ctx, 'introdb', '', P({ st: 'ok', s: [{ type: 'intro', start: 10, end: 90, src: 'introdb' }] }));
+    S.Store.setAux('skip3_arm_1429', P({ list: [{ m: 16498, s: 1, md: 'TV' }] }));
+    // Холодный старт Android TV без батарейки RTC: системное время 2021-01-01
+    env.T.clock.now = Date.UTC(2021, 0, 1, 0, 0, 5);
+    assert.strictEqual(S.Store.cleanup(), 0, 'cleanup не стирает кэш при несинхронизированных часах');
+    assert.ok(S.Store.getRecord(ctx, 'introdb', ''), 'запись серии доступна до синхронизации NTP');
+    assert.ok(S.Store.getAux('skip3_arm_1429'), 'вспомогательная запись ARM доступна до синхронизации NTP');
+});
+
+test('ASS парсер: защита от огромных файлов тайпсеттинга (> 2 МБ / > 15000 событий) без зависания (AUD-12)', () => {
+    const { L } = core();
+    const head = '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n' +
+        'Dialogue: 0,0:01:30.00,0:01:35.00,OP,,0,0,0,,{\\k20}song\n';
+    const filler = 'Dialogue: 0,0:05:00.00,0:05:01.00,Signs,,0,0,0,,' + 'x'.repeat(200) + '\n';
+    const huge = head + filler.repeat(15000); // > 3.5 МБ
+    const ev = L.parseAss(huge);
+    assert.ok(ev.length >= 1 && ev.length < 12000, 'разбор ограничен по размеру: ' + ev.length);
+    assert.strictEqual(ev[0].style, 'OP');
+});
+
+test('check-publish.js: ловит реальные глобальные и ULA IPv6-адреса, разрешая ::1, fe80::1 и 2001:db8::/32 (AUD-19)', () => {
+    const checker = require('../tools/check-publish.js');
+    assert.strictEqual(typeof checker.scanLine, 'function', 'check-publish экспортирует scanLine');
+    assert.deepStrictEqual(checker.scanLine('loopback ::1 link fe80::1 doc 2001:db8::1 and 2001:0db8:85a3:0000:0000:8a2e:0370:7334 time 1:00:32', []), []);
+    const bad = checker.scanLine('leak ' + '2a00:1450' + ':4010:c01::64 and ' + 'fd12:3456' + ':789a::1', []);
+    assert.strictEqual(bad.length, 2, 'найдены обе утечки IPv6: ' + JSON.stringify(bad));
+});
+
 run('autoskip ' + PKG.version + ' — логика');

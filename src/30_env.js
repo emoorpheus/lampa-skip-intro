@@ -372,8 +372,9 @@
         getAux: function (key) {
             var obj = this.read(key);
             if (!obj || typeof obj.t !== 'number') return null;
-            var ttl = Logic.auxTtl(key, obj);
-            if (ttl < 0 || now() - obj.t > ttl || obj.t > now() + DAY) { this.remove(key); return null; }
+            var ttl = Logic.auxTtl(key, obj), t = now();
+            if (ttl < 0) { this.remove(key); return null; }
+            if (t >= CLOCK_MIN && (t - obj.t > ttl || obj.t > t + DAY)) { this.remove(key); return null; }
             return obj;
         },
 

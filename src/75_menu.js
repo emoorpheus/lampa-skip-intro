@@ -51,7 +51,7 @@
 
         seriesItems: function (card, back) {
             var self = this, tmdb = Logic.seriesId(card), s = Series.get(tmdb), items = [], marks = UserMarks.seriesIds(tmdb).length;
-            var movie = !!(card.title && !card.name);
+            var movie = !Logic.isSeriesCard(card);
             items.push({
                 title: tr('menu_mode', { mode: tr(SERIES_MODES[s.mode]).toLowerCase() }),
                 subtitle: tr(movie ? 'menu_only_movie' : 'menu_only_series'),

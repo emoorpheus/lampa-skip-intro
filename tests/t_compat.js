@@ -84,7 +84,8 @@ function cssProblems(css, where) {
         need(has('flex-shrink'), '-webkit-flex-shrink', undefined, 'flex-shrink без -webkit-');
         need(has('filter'), '-webkit-filter', undefined, 'filter без -webkit-filter (Chrome < 53)');
         need(has('transform'), '-webkit-transform', undefined, 'transform без -webkit-transform');
-        need(decl.some((d) => d.p === 'transition' && d.v.indexOf('transform') !== -1), '-webkit-transition', undefined, 'transition transform без -webkit-transition');
+        need(has('transform-origin'), '-webkit-transform-origin', undefined, 'transform-origin без -webkit-transform-origin');
+        need(has('transition'), '-webkit-transition', undefined, 'transition без -webkit-transition');
     });
     return bad;
 }

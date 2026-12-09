@@ -21,7 +21,7 @@
                 if (!subs || !subs.length) return Promise.resolve(this._fromTracks(video));
                 var pick = this._pick(subs);
                 if (pick.ass) {
-                    return Net.text(pick.ass.url, 8e3).then(function (text) {
+                    return Net.text(pick.ass.url, 8e3, SUB_MAX_BYTES).then(function (text) {
                         var events = Logic.parseAss(text), out = Logic.assSongs(events, duration);
                         if (!Logic.hasType(out, 'intro')) {
                             var talk = events.filter(function (e) { return !Logic.isSongEvent(e); });
@@ -43,7 +43,7 @@
         },
 
         _fromText: function (url) {
-            return Net.text(url, 8e3).then(function (text) {
+            return Net.text(url, 8e3, SUB_MAX_BYTES).then(function (text) {
                 var gap = Logic.gapIntro(Logic.parseSrtVtt(text), DETECT_WINDOW);
                 return gap ? [gap] : [];
             }, function () { return []; });
@@ -67,13 +67,15 @@
     };
 
     // ---------- Эвристика по звуку (по умолчанию выключена) ----------
-    // После createMediaElementSource звук элемента идёт только через граф Web Audio,
-    // поэтому элемент подключается лишь к работающему (running) AudioContext.
+    // После createMediaElementSource звук элемента навсегда идёт через граф Web Audio этого AudioContext:
+    // повторный createMediaElementSource выбрасывает InvalidStateError, а закрытие контекста глушит видео.
+    // Поэтому source -> destination остаётся подключённым на всё время жизни <video>, а AnalyserNode подключается сбоку.
     var AudioDet = {
         _context: null,
         _analyser: null,
         _source: null,
         _element: null,
+        _bound: false,
         _sampleTimer: null,
         _timeoutTimer: null,
         _finish: null,
@@ -97,6 +99,7 @@
             if (!this._context || this._context.state === 'closed') {
                 try {
                     this._context = new Ctx();
+                    this._bound = false;
                 } catch (e) {
                     log('AudioDetector: cannot create AudioContext:', e && e.message);
                     this._context = null;
@@ -123,40 +126,48 @@
             });
         },
 
+        _detachAnalyser: function () {
+            if (this._analyser) {
+                try { if (this._source) this._source.disconnect(this._analyser); } catch (e) {}
+                try { this._analyser.disconnect(); } catch (e) {}
+                this._analyser = null;
+            }
+        },
+
         _connect: function (video) {
-            if (this._source && this._analyser && this._element === video) return true;
-            if (this._source) this._disconnect();
-            try {
-                this._source = this._context.createMediaElementSource(video);
+            this._detachAnalyser();
+            var saved = video.__skipIntroAudio;
+            if (saved && saved.ctx === this._context && saved.src) {
+                this._source = saved.src;
                 this._element = video;
-            } catch (e) {
-                log('AudioDetector connect error:', e && e.message);
-                this._source = null;
-                return false;
+            } else {
+                try {
+                    var src = this._context.createMediaElementSource(video);
+                    src.connect(this._context.destination);
+                    video.__skipIntroAudio = { ctx: this._context, src: src };
+                    this._source = src;
+                    this._element = video;
+                    this._bound = true;
+                } catch (e) {
+                    log('AudioDetector connect error:', e && e.message);
+                    this._source = null;
+                    return false;
+                }
             }
             try {
                 this._analyser = this._context.createAnalyser();
                 this._analyser.fftSize = 2048;
                 this._source.connect(this._analyser);
-                this._analyser.connect(this._context.destination);
                 return true;
             } catch (e2) {
                 log('AudioDetector analyser error:', e2 && e2.message);
-                try { this._source.connect(this._context.destination); } catch (e3) {}
                 this._analyser = null;
                 return false;
             }
         },
 
-        _disconnect: function () {
-            try { if (this._source) this._source.disconnect(); } catch (e) {}
-            try { if (this._analyser) this._analyser.disconnect(); } catch (e) {}
-            this._source = null;
-            this._analyser = null;
-            this._element = null;
-        },
-
         _closeContext: function () {
+            if (this._bound) return;
             try { if (this._context && this._context.state !== 'closed') this._context.close(); } catch (e) {}
             this._context = null;
         },
@@ -242,13 +253,7 @@
 
         destroy: function () {
             this._stopSampling(null);
-            var el = this._element, pip = false;
-            try { pip = !!el && document.pictureInPictureElement === el; } catch (e) {}
-            if (pip) {
-                log('AudioDetector: video is in Picture-in-Picture — audio graph kept');
-                return;
-            }
-            this._disconnect();
+            this._detachAnalyser();
             this._closeContext();
         }
     };

@@ -36,15 +36,18 @@
         T.Keys = Keys;
         T.Menu = Menu;
         T.Diag = Diag;
+        T.LampaNative = LampaNative;
         T.Controller = Controller;
         T.renamePluginEntry = renamePluginEntry;
         T.goNext = goNext;
         T.boot = boot;
     }
 
+    var bootTries = 0, BOOT_MAX = 120;
     function boot() {
+        if (Controller._inited) return;
         if (window.Lampa && Lampa.SettingsApi && Lampa.Player && Lampa.Player.listener && Lampa.Storage) Controller.init();
-        else setTimeout(boot, 500);
+        else if (++bootTries < BOOT_MAX) setTimeout(boot, 500);
     }
 
     function follow() {
@@ -58,10 +61,13 @@
     if (window.Lampa && Lampa.Listener) {
         follow();
     } else {
+        var waitTries = 0, WAIT_MAX = 200;
         var waitLampa = setInterval(function () {
             if (window.Lampa && Lampa.Listener) {
                 clearInterval(waitLampa);
                 follow();
+            } else if (++waitTries >= WAIT_MAX) {
+                clearInterval(waitLampa);
             }
         }, 300);
     }

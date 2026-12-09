@@ -44,9 +44,16 @@
     // (app.min.js L25658-25666): пока длина видео неизвестна (NaN), перемотки нет — тогда позицию ставим сами
     function seekTo(seconds) {
         var cur = getVideo();
-        if (cur && seconds >= 0 && typeof cur.duration === 'number' && isNaN(cur.duration)) {
-            try { cur.currentTime = seconds; } catch (e) { log('Error seeking:', e && e.message); }
-            return;
+        if (cur && typeof cur.duration === 'number' && isNaN(cur.duration)) {
+            if (seconds >= 0) {
+                try { cur.currentTime = seconds; } catch (e) { log('Error seeking:', e && e.message); }
+                return;
+            }
+            var se = seekableEnd();
+            if (se > 0) {
+                try { cur.currentTime = Math.max(0, se - 3); } catch (e) { log('Error seeking:', e && e.message); }
+                return;
+            }
         }
         try {
             if (Lampa.PlayerVideo && typeof Lampa.PlayerVideo.to === 'function') {
@@ -126,7 +133,7 @@
         } catch (e) {}
     }
 
-    var UI_CSS = ".skip-intro-button{position:absolute;right:40px;bottom:180px;padding:0;background:rgba(0,0,0,.65);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1.5px solid rgba(255,255,255,.2);border-radius:12px;color:#fff;font-size:1em;cursor:pointer;z-index:9999;-webkit-transition:opacity .4s ease,-webkit-transform .4s ease,border-color .3s ease;transition:opacity .4s ease,transform .4s ease,border-color .3s ease;opacity:0;pointer-events:none;-webkit-transform:translateX(20px);transform:translateX(20px);outline:none;font-family:inherit;line-height:1.4;white-space:nowrap;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;box-shadow:0 4px 24px rgba(0,0,0,.4)}.skip-intro-button.visible{opacity:1;pointer-events:auto;-webkit-transform:translateX(0);transform:translateX(0)}.skip-intro-button:focus,.skip-intro-button:hover{border-color:rgba(255,255,255,.6);background:rgba(0,0,0,.8)}.skip-intro-content{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;padding:14px 28px;position:relative;z-index:2}.skip-intro-content:hover{background:rgba(255,255,255,.08)}.skip-intro-icon{width:20px;height:20px;-webkit-flex-shrink:0;flex-shrink:0;opacity:.9;margin-left:10px}.skip-intro-progress{position:absolute;bottom:0;left:0;height:3px;background:linear-gradient(90deg,rgba(255,255,255,.9),rgba(200,200,255,.7));border-radius:0 0 10px 10px;transition:width .1s linear;z-index:3}.skip-intro-badge{font-size:.7em;opacity:.6;margin-left:16px;font-weight:400}.skip-intro-hint{font-size:.7em;opacity:.7;margin-left:18px;font-weight:400;border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:1px 6px;letter-spacing:.5px}" +
+    var UI_CSS = ".skip-intro-button{position:absolute;right:40px;bottom:180px;padding:0;background:rgba(0,0,0,.65);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1.5px solid rgba(255,255,255,.2);border-radius:12px;color:#fff;font-size:1em;cursor:pointer;z-index:9999;-webkit-transition:opacity .4s ease,-webkit-transform .4s ease,border-color .3s ease;transition:opacity .4s ease,transform .4s ease,border-color .3s ease;opacity:0;pointer-events:none;-webkit-transform:translateX(20px);transform:translateX(20px);outline:none;font-family:inherit;line-height:1.4;white-space:nowrap;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;box-shadow:0 4px 24px rgba(0,0,0,.4)}.skip-intro-button.visible{opacity:1;pointer-events:auto;-webkit-transform:translateX(0);transform:translateX(0)}.skip-intro-button:focus,.skip-intro-button:hover{border-color:rgba(255,255,255,.6);background:rgba(0,0,0,.8)}.skip-intro-content{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;padding:14px 28px;position:relative;z-index:2}.skip-intro-content:hover{background:rgba(255,255,255,.08)}.skip-intro-icon{width:20px;height:20px;-webkit-flex-shrink:0;flex-shrink:0;opacity:.9;margin-left:10px}.skip-intro-progress{position:absolute;bottom:0;left:0;width:100%;height:3px;background:linear-gradient(90deg,rgba(255,255,255,.9),rgba(200,200,255,.7));border-radius:0 0 10px 10px;-webkit-transform-origin:0 50%;transform-origin:0 50%;-webkit-transform:scaleX(0);transform:scaleX(0);-webkit-transition:-webkit-transform .1s linear;transition:transform .1s linear;z-index:3}.skip-intro-badge{font-size:.7em;opacity:.6;margin-left:16px;font-weight:400}.skip-intro-hint{font-size:.7em;opacity:.7;margin-left:18px;font-weight:400;border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:1px 6px;letter-spacing:.5px}" +
         ".skip-intro-sub{font-size:.75em;opacity:.7;padding:0 28px 12px;margin-top:-8px;max-width:30em;overflow:hidden;text-overflow:ellipsis;position:relative;z-index:2}" +
         ".skip-intro-warn{position:absolute;right:40px;bottom:180px;padding:10px 20px;background:rgba(0,0,0,.55);border-radius:10px;color:#fff;font-size:.9em;line-height:1.4;opacity:0;-webkit-transition:opacity .3s ease;transition:opacity .3s ease;pointer-events:none;z-index:9998;white-space:nowrap;max-width:40em;overflow:hidden;text-overflow:ellipsis}.skip-intro-warn.visible{opacity:.9}" +
         ".skip-intro-marks{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}.skip-intro-mark{position:absolute;top:0;height:100%;-webkit-border-radius:5em;border-radius:5em;background-color:rgba(110,219,255,.5)}.skip-intro-mark--weak{opacity:.5}.skip-intro-mark--ad{background-color:rgba(252,198,60,.5)}" +
@@ -235,6 +242,7 @@
         _fadeTimer: null,
         _hideTimer: null,
         _showTimer: null,
+        _progressTimer: null,
         _countdownTimer: null,
         _cancelled: false,
 
@@ -271,7 +279,7 @@
             el.appendChild(sub);
             var progress = document.createElement('div');
             progress.className = 'skip-intro-progress';
-            progress.style.width = '0%';
+            progress.style.webkitTransform = progress.style.transform = 'scaleX(0)';
             el.appendChild(progress);
             content.addEventListener('click', function (e) {
                 if (e && e.preventDefault) e.preventDefault();
@@ -289,7 +297,8 @@
         },
 
         _clearTimers: function () {
-            if (this._countdownTimer) { clearInterval(this._countdownTimer); this._countdownTimer = null; }
+            if (this._countdownTimer) { clearTimeout(this._countdownTimer); this._countdownTimer = null; }
+            if (this._progressTimer) { clearTimeout(this._progressTimer); this._progressTimer = null; }
             if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; }
             if (this._showTimer) { clearTimeout(this._showTimer); this._showTimer = null; }
         },
@@ -309,6 +318,7 @@
             this._opts = opts;
             this._visible = true;
             this._cancelled = false;
+            Keys.resetEnter();
             if (opts.countdown) BackGuard.arm();
             else BackGuard.release(false);
             this._label.textContent = opts.label;
@@ -317,7 +327,8 @@
             this._hint.textContent = opts.hint || '';
             this._sub.textContent = opts.sub || '';
             this._sub.style.display = opts.sub ? '' : 'none';
-            this._progress.style.width = '0%';
+            this._progress.style.webkitTransition = this._progress.style.transition = 'none';
+            this._progress.style.webkitTransform = this._progress.style.transform = 'scaleX(0)';
             if (opts.countdown) this._el.classList.add('countdown');
             else this._el.classList.remove('countdown');
             if (created) {
@@ -329,15 +340,18 @@
                 this._el.classList.add('visible');
             }
             if (opts.countdown) {
-                var started = now();
-                this._countdownTimer = setInterval(function () {
-                    var k = Math.min(1, (now() - started) / COUNTDOWN_MS);
-                    if (self._progress) self._progress.style.width = (100 * k) + '%';
-                    if (k >= 1) {
-                        self._clearTimers();
-                        self.trigger('skip');
-                    }
-                }, 50);
+                var durSec = (COUNTDOWN_MS / 1000) + 's';
+                this._progressTimer = setTimeout(function () {
+                    self._progressTimer = null;
+                    if (!self._visible || !self._progress || !self.isCountdown()) return;
+                    self._progress.style.webkitTransition = '-webkit-transform ' + durSec + ' linear';
+                    self._progress.style.transition = 'transform ' + durSec + ' linear';
+                    self._progress.style.webkitTransform = self._progress.style.transform = 'scaleX(1)';
+                }, 20);
+                this._countdownTimer = setTimeout(function () {
+                    self._clearTimers();
+                    self.trigger('skip');
+                }, COUNTDOWN_MS);
             } else if (opts.timeout > 0) {
                 this._hideTimer = setTimeout(function () {
                     self._hideTimer = null;
@@ -534,12 +548,16 @@
             return true;
         },
 
+        resetEnter: function () {
+            this._enterDownAt = 0;
+        },
+
         _onKeypad: function (phase, e) {
             if (!e) return;
             var code = keyCodeOf(parseInt(e.code, 10), e.event), held = 0;
             if (contains(ENTER_CODES, code)) {
                 if (phase === 'keydown') {
-                    if (!this._enterDownAt) this._enterDownAt = now();
+                    if (!this._enterDownAt || (!(e.event && e.event.repeat) && now() - this._enterDownAt > 2500)) this._enterDownAt = now();
                 } else {
                     held = this._enterDownAt ? now() - this._enterDownAt : 0;
                     this._enterDownAt = 0;

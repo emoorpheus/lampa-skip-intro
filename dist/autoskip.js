@@ -30,6 +30,9 @@
     };
     var CACHE_LIMIT = 400;
     var CACHE_PREFIX = 'skip3_';
+    var CLOCK_MIN = 1704067200000;  // 2024-01-01: раньше — часы ТВ ещё не синхронизировались по NTP
+    var SUB_MAX_BYTES = 2097152;    // 2 МБ: защита от огромных ASS с пофреймовым тайпсеттингом
+    var SUB_MAX_EVENTS = 15000;
     var MERGE_GAP = 1;              // с: сегменты одного типа с таким зазором считаются одним
     var TAIL_SECONDS = 15;          // как в Lampa (player/skip.js): до конца файла < 15 с — конец серии
     var CONFIRM_SLACK = 10;         // с: насколько сегмент может выходить за подтверждающий сегмент другой базы
@@ -870,16 +873,18 @@
             var s = String(text === undefined || text === null ? '' : text);
             s = s.replace(/\b[a-z][a-z0-9+.\-]{1,15}:\/\/[^\s"'<>]+/gi, '<url>')
                 .replace(/\bmagnet:\?[^\s"'<>]+/gi, '<url>')
+                .replace(/(^|[\s(="'])\/\/[a-z0-9.\-]+(?::\d{1,5})?\/[^\s"'<>]*/gi, '$1<url>')
                 .replace(/[\w.+\-]+@[\w\-]+(?:\.[\w\-]+)+/g, '<email>')
                 .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '<ip>')
                 .replace(/\[[0-9a-f:]{6,}\](?::\d{1,5})?/gi, '<ip>')
                 .replace(/\b(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b/gi, '<ip>')
-                .replace(/(^|[\s(=,])(?:(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?=$|[\s),;])/gi, '$1<ip>')
+                .replace(/(^|[\s(=,"'])(?:(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)(?=$|[\s),;"'\/])/gi, '$1<ip>')
                 .replace(/\blocalhost(?::\d{1,5})?\b/gi, '<host>')
                 .replace(/\b[\w.\-]+\.(?:local|lan|home|internal|localdomain)(?::\d{1,5})?\b/gi, '<host>')
                 .replace(/[^\s"'<>\/\\|]*\.(?:mkv|mp4|m4v|avi|ts|m2ts|mts|mov|webm|wmv|flv|mpe?g|m3u8?|mpd|srt|vtt|ass|ssa|sub|idx|sup|torrent)\b/gi, '<file>')
-                .replace(/(^|[\s(=])(?:\/|[a-z]:\\)[^\s"'<>]+/gi, '$1<path>')
-                .replace(/\b(api[_\-]?key|access[_\-]?token|token|password|passwd|secret|authorization|auth)(\s*[=:]\s*)[^\s&;,"']+/gi, '$1$2<hidden>')
+                .replace(/(^|[\s(="'])(?:\/|[a-z]:\\+)[^\s"'<>]+/gi, '$1<path>')
+                .replace(/\b(api[_\-]?key|access[_\-]?token|token|password|passwd|secret|authorization|auth)(["']?\s*[=:]\s*["']?)(?:(?:basic|bearer|digest|token)\s+)?[^\s&;,"'}]+/gi, '$1$2<hidden>')
+                .replace(/\b(bearer|basic)\s+[A-Za-z0-9+\/_.\-=]{8,}/gi, '$1 <hidden>')
                 .replace(/\b(key=)[^\s&;,"']+/gi, '$1<hidden>')
                 .replace(/\b[0-9a-f]{32,}\b/gi, '<hash>')
                 .replace(/[A-Za-z0-9+\/_\-]{40,}={0,2}/g, '<id>');
@@ -1195,6 +1200,12 @@
             return String(card.source).replace(/[^A-Za-z0-9]/g, '') + '-' + String(card.id).replace(/[^A-Za-z0-9]/g, '');
         },
 
+        isSeriesCard: function (card, se) {
+            if (se && se.season !== null && se.episode !== null) return true;
+            if (!card) return false;
+            return !!(card.name && !card.title) || !!card.number_of_seasons || !!card.first_air_date;
+        },
+
         // ---------- Кэш ----------
         episodeKey: function (ctx) {
             if (!ctx || !ctx.tmdb) return null;
@@ -1209,8 +1220,9 @@
         },
 
         isFresh: function (rec, src, now) {
-            return !!rec && typeof rec.t === 'number' && (rec.st === 'ok' || rec.st === 'empty') &&
-                now - rec.t <= this.recordTtl(src, rec.st) && rec.t <= now + DAY;
+            if (!rec || typeof rec.t !== 'number' || (rec.st !== 'ok' && rec.st !== 'empty')) return false;
+            if (now < CLOCK_MIN) return true;
+            return now - rec.t <= this.recordTtl(src, rec.st) && rec.t <= now + DAY;
         },
 
         // Запись источника с нужным вариантом; для 'L<длина>' — ближайшая по длине в пределах BUCKET_NEAR
@@ -1264,20 +1276,22 @@
 
         // entries: [{ key, value }] -> { drop: [ключи], rewrite: { ключ: строка } }
         cleanupPlan: function (entries, now, limit) {
-            var drop = [], rewrite = {}, keep = [], i;
+            var drop = [], rewrite = {}, keep = [], clockOk = now >= CLOCK_MIN, i;
             for (i = 0; i < entries.length; i++) {
                 var e = entries[i], obj = null;
                 if (this.isOldKey(e.key)) { drop.push(e.key); continue; }
                 if (!this.isOwnKey(e.key)) continue;
                 try { obj = JSON.parse(e.value); } catch (err) {}
-                if (!isObj(obj) || typeof obj.t !== 'number' || obj.t > now + DAY) { drop.push(e.key); continue; }
-                if (KEY_EPISODE_RE.test(e.key)) {
-                    var pr = this.pruneEntry(obj, now);
-                    if (!pr.left) { drop.push(e.key); continue; }
-                    if (pr.changed) rewrite[e.key] = JSON.stringify(obj);
-                } else if (now - obj.t > this.auxTtl(e.key, obj)) {
-                    drop.push(e.key);
-                    continue;
+                if (!isObj(obj) || typeof obj.t !== 'number' || (clockOk && obj.t > now + DAY)) { drop.push(e.key); continue; }
+                if (clockOk) {
+                    if (KEY_EPISODE_RE.test(e.key)) {
+                        var pr = this.pruneEntry(obj, now);
+                        if (!pr.left) { drop.push(e.key); continue; }
+                        if (pr.changed) rewrite[e.key] = JSON.stringify(obj);
+                    } else if (now - obj.t > this.auxTtl(e.key, obj)) {
+                        drop.push(e.key);
+                        continue;
+                    }
                 }
                 keep.push({ key: e.key, t: obj.t });
             }
@@ -1297,10 +1311,11 @@
         },
 
         parseSrtVtt: function (text) {
-            var cues = [], m;
-            text = String(text || '').replace(/\r\n?/g, '\n');
+            var cues = [], m, raw = String(text || '');
+            if (raw.length > SUB_MAX_BYTES) raw = raw.slice(0, SUB_MAX_BYTES);
+            raw = raw.replace(/\r\n?/g, '\n');
             var re = /(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[.,](\d{1,3})/g;
-            while ((m = re.exec(text)) !== null) {
+            while ((m = re.exec(raw)) !== null && cues.length < SUB_MAX_EVENTS) {
                 var a = this._time(m[1], m[2], m[3], m[4]), b = this._time(m[5], m[6], m[7], m[8]);
                 if (b > a) cues.push({ start: a, end: b });
             }
@@ -1332,11 +1347,18 @@
             return m ? this._time(m[1], m[2], m[3], m[4] || '0') : null;
         },
 
-        // ASS/SSA: [Events] с учётом строки Format
+        // ASS/SSA: [Events] с учётом строки Format (построчный обход без split на сотни тысяч строк и с лимитом размера)
         parseAss: function (text) {
-            var lines = String(text || '').replace(/\r\n?/g, '\n').split('\n'), section = '', format = null, events = [];
-            for (var i = 0; i < lines.length; i++) {
-                var line = lines[i].replace(/^\uFEFF/, '');
+            var raw = String(text || '');
+            if (raw.length > SUB_MAX_BYTES) raw = raw.slice(0, SUB_MAX_BYTES);
+            var pos = 0, len = raw.length, section = '', format = null, events = [];
+            while (pos < len && events.length < SUB_MAX_EVENTS) {
+                var nl = raw.indexOf('\n', pos);
+                if (nl === -1) nl = len;
+                var end = nl > pos && raw.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+                var line = raw.slice(pos, end);
+                if (pos === 0 && line.charCodeAt(0) === 0xFEFF) line = line.slice(1);
+                pos = nl + 1;
                 var sec = /^\s*\[([^\]]+)\]\s*$/.exec(line);
                 if (sec) { section = sec[1].toLowerCase(); continue; }
                 if (section !== 'events') continue;
@@ -1945,8 +1967,9 @@
         getAux: function (key) {
             var obj = this.read(key);
             if (!obj || typeof obj.t !== 'number') return null;
-            var ttl = Logic.auxTtl(key, obj);
-            if (ttl < 0 || now() - obj.t > ttl || obj.t > now() + DAY) { this.remove(key); return null; }
+            var ttl = Logic.auxTtl(key, obj), t = now();
+            if (ttl < 0) { this.remove(key); return null; }
+            if (t >= CLOCK_MIN && (t - obj.t > ttl || obj.t > t + DAY)) { this.remove(key); return null; }
             return obj;
         },
 
@@ -2239,8 +2262,25 @@
                     finish(netError('timeout'));
                     try { xhr.abort(); } catch (e) {}
                 }, opts.timeout || NET_TIMEOUT);
+                if (opts.maxBytes > 0) {
+                    xhr.onprogress = function (ev) {
+                        if (!done && ev && ev.loaded > opts.maxBytes) {
+                            finish(netError('format', 0, 'response too large'));
+                            try { xhr.abort(); } catch (e) {}
+                        }
+                    };
+                }
                 xhr.onreadystatechange = function () {
-                    if (xhr.readyState !== 4 || done) return;
+                    if (done) return;
+                    if (opts.maxBytes > 0 && (xhr.readyState === 3 || xhr.readyState === 4)) {
+                        var rawLen = xhr.responseText ? xhr.responseText.length : 0;
+                        if (rawLen > opts.maxBytes) {
+                            finish(netError('format', 0, 'response too large'));
+                            try { xhr.abort(); } catch (e) {}
+                            return;
+                        }
+                    }
+                    if (xhr.readyState !== 4) return;
                     var status = xhr.status, text = xhr.responseText || '';
                     if (!status) return finish(netError('network'));
                     finish(null, { status: status, text: text, json: opts.raw ? null : Net.parse(text) });
@@ -2261,8 +2301,8 @@
             opts.body = body;
             return this.request('POST', url, opts);
         },
-        text: function (url, timeout) {
-            return this.request('GET', url, { raw: true, timeout: timeout }).then(function (r) {
+        text: function (url, timeout, maxBytes) {
+            return this.request('GET', url, { raw: true, timeout: timeout, maxBytes: maxBytes || 0 }).then(function (r) {
                 if (r.status < 200 || r.status >= 300) throw httpFail(r.status);
                 return r.text;
             });
@@ -2313,14 +2353,14 @@
             return proxy + url;
         },
 
-        waitDuration: function (isCurrent, maxMs) {
+        waitDuration: function (isCurrent, maxMs, giveUp) {
             return new Promise(function (resolve) {
                 var tries = 0, limit = Math.ceil((maxMs || 15000) / 250);
                 (function check() {
                     if (isCurrent && !isCurrent()) return resolve(0);
                     var d = videoDuration();
                     if (d) return resolve(d);
-                    if (++tries >= limit) return resolve(0);
+                    if ((giveUp && giveUp()) || ++tries >= limit) return resolve(0);
                     setTimeout(check, 250);
                 })();
             });
@@ -2336,8 +2376,12 @@
                 v: 1,
                 _p: {},
                 _order: [],
+                clear: function () {
+                    this._p = {};
+                    this._order = [];
+                },
                 get: function (base, hash, index, auth, timeout) {
-                    var key = (base + '|' + hash + '|' + index).toLowerCase(), cache = this._p, order = this._order;
+                    var key = (base + '|' + hash + '|' + index).toLowerCase() + (auth ? '|' + auth : ''), cache = this._p, order = this._order;
                     if (cache[key]) return cache[key];
                     var p = new Promise(function (resolve) {
                         var xhr, done = false, timer;
@@ -2476,7 +2520,7 @@
             fetch: function (ctx) {
                 var url = this.url(ctx), how = this.transport(), p;
                 if (how === 'android') p = Net.native(url);
-                else if (how === 'proxy') p = Net.get(Net.applyProxy(Settings.introdbProxy(), url));
+                else if (how === 'proxy') p = Net.get(Net.applyProxy(Settings.introdbProxy(), url), { timeout: 9e3 });
                 else p = Net.get(url);
                 return p.then(function (r) { return Logic.parseIntroDB(r.status, r.json); });
             }
@@ -2672,7 +2716,9 @@
             return Promise.all(reqs).then(function (r) {
                 if (fails === reqs.length) throw last || netError('network');
                 var exact = r.length > 1 ? r[0].s : [], any = r.length > 1 ? r[1].s : r[0].s;
-                return { found: r[0].found || (r[1] && r[1].found), s: Logic.combineAniskip(exact, any) };
+                var found = r[0].found || (r[1] && r[1].found), s = Logic.combineAniskip(exact, any);
+                if (!found && !s.length && fails > 0) throw last || netError('network');
+                return { found: found, s: s };
             });
         },
 
@@ -2746,7 +2792,9 @@
             if (this._inflight[key]) return this._inflight[key];
             var src = Sources[id], t0 = now();
             var p = src.fetch(ctx, dur).then(function (res) {
-                Health.set(id, res.st, now() - t0, 200);
+                if (!(id === 'aniskip' && res && res.x && res.x.map === 'none')) {
+                    Health.set(id, res.st, now() - t0, 200);
+                }
                 Store.putRecord(ctx, id, variant, res);
                 return res;
             }, function (err) {
@@ -2831,7 +2879,7 @@
                 if (!subs || !subs.length) return Promise.resolve(this._fromTracks(video));
                 var pick = this._pick(subs);
                 if (pick.ass) {
-                    return Net.text(pick.ass.url, 8e3).then(function (text) {
+                    return Net.text(pick.ass.url, 8e3, SUB_MAX_BYTES).then(function (text) {
                         var events = Logic.parseAss(text), out = Logic.assSongs(events, duration);
                         if (!Logic.hasType(out, 'intro')) {
                             var talk = events.filter(function (e) { return !Logic.isSongEvent(e); });
@@ -2853,7 +2901,7 @@
         },
 
         _fromText: function (url) {
-            return Net.text(url, 8e3).then(function (text) {
+            return Net.text(url, 8e3, SUB_MAX_BYTES).then(function (text) {
                 var gap = Logic.gapIntro(Logic.parseSrtVtt(text), DETECT_WINDOW);
                 return gap ? [gap] : [];
             }, function () { return []; });
@@ -2877,13 +2925,15 @@
     };
 
     // ---------- Эвристика по звуку (по умолчанию выключена) ----------
-    // После createMediaElementSource звук элемента идёт только через граф Web Audio,
-    // поэтому элемент подключается лишь к работающему (running) AudioContext.
+    // После createMediaElementSource звук элемента навсегда идёт через граф Web Audio этого AudioContext:
+    // повторный createMediaElementSource выбрасывает InvalidStateError, а закрытие контекста глушит видео.
+    // Поэтому source -> destination остаётся подключённым на всё время жизни <video>, а AnalyserNode подключается сбоку.
     var AudioDet = {
         _context: null,
         _analyser: null,
         _source: null,
         _element: null,
+        _bound: false,
         _sampleTimer: null,
         _timeoutTimer: null,
         _finish: null,
@@ -2907,6 +2957,7 @@
             if (!this._context || this._context.state === 'closed') {
                 try {
                     this._context = new Ctx();
+                    this._bound = false;
                 } catch (e) {
                     log('AudioDetector: cannot create AudioContext:', e && e.message);
                     this._context = null;
@@ -2933,40 +2984,48 @@
             });
         },
 
+        _detachAnalyser: function () {
+            if (this._analyser) {
+                try { if (this._source) this._source.disconnect(this._analyser); } catch (e) {}
+                try { this._analyser.disconnect(); } catch (e) {}
+                this._analyser = null;
+            }
+        },
+
         _connect: function (video) {
-            if (this._source && this._analyser && this._element === video) return true;
-            if (this._source) this._disconnect();
-            try {
-                this._source = this._context.createMediaElementSource(video);
+            this._detachAnalyser();
+            var saved = video.__skipIntroAudio;
+            if (saved && saved.ctx === this._context && saved.src) {
+                this._source = saved.src;
                 this._element = video;
-            } catch (e) {
-                log('AudioDetector connect error:', e && e.message);
-                this._source = null;
-                return false;
+            } else {
+                try {
+                    var src = this._context.createMediaElementSource(video);
+                    src.connect(this._context.destination);
+                    video.__skipIntroAudio = { ctx: this._context, src: src };
+                    this._source = src;
+                    this._element = video;
+                    this._bound = true;
+                } catch (e) {
+                    log('AudioDetector connect error:', e && e.message);
+                    this._source = null;
+                    return false;
+                }
             }
             try {
                 this._analyser = this._context.createAnalyser();
                 this._analyser.fftSize = 2048;
                 this._source.connect(this._analyser);
-                this._analyser.connect(this._context.destination);
                 return true;
             } catch (e2) {
                 log('AudioDetector analyser error:', e2 && e2.message);
-                try { this._source.connect(this._context.destination); } catch (e3) {}
                 this._analyser = null;
                 return false;
             }
         },
 
-        _disconnect: function () {
-            try { if (this._source) this._source.disconnect(); } catch (e) {}
-            try { if (this._analyser) this._analyser.disconnect(); } catch (e) {}
-            this._source = null;
-            this._analyser = null;
-            this._element = null;
-        },
-
         _closeContext: function () {
+            if (this._bound) return;
             try { if (this._context && this._context.state !== 'closed') this._context.close(); } catch (e) {}
             this._context = null;
         },
@@ -3052,13 +3111,7 @@
 
         destroy: function () {
             this._stopSampling(null);
-            var el = this._element, pip = false;
-            try { pip = !!el && document.pictureInPictureElement === el; } catch (e) {}
-            if (pip) {
-                log('AudioDetector: video is in Picture-in-Picture — audio graph kept');
-                return;
-            }
-            this._disconnect();
+            this._detachAnalyser();
             this._closeContext();
         }
     };
@@ -3109,9 +3162,16 @@
     // (app.min.js L25658-25666): пока длина видео неизвестна (NaN), перемотки нет — тогда позицию ставим сами
     function seekTo(seconds) {
         var cur = getVideo();
-        if (cur && seconds >= 0 && typeof cur.duration === 'number' && isNaN(cur.duration)) {
-            try { cur.currentTime = seconds; } catch (e) { log('Error seeking:', e && e.message); }
-            return;
+        if (cur && typeof cur.duration === 'number' && isNaN(cur.duration)) {
+            if (seconds >= 0) {
+                try { cur.currentTime = seconds; } catch (e) { log('Error seeking:', e && e.message); }
+                return;
+            }
+            var se = seekableEnd();
+            if (se > 0) {
+                try { cur.currentTime = Math.max(0, se - 3); } catch (e) { log('Error seeking:', e && e.message); }
+                return;
+            }
         }
         try {
             if (Lampa.PlayerVideo && typeof Lampa.PlayerVideo.to === 'function') {
@@ -3191,7 +3251,7 @@
         } catch (e) {}
     }
 
-    var UI_CSS = ".skip-intro-button{position:absolute;right:40px;bottom:180px;padding:0;background:rgba(0,0,0,.65);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1.5px solid rgba(255,255,255,.2);border-radius:12px;color:#fff;font-size:1em;cursor:pointer;z-index:9999;-webkit-transition:opacity .4s ease,-webkit-transform .4s ease,border-color .3s ease;transition:opacity .4s ease,transform .4s ease,border-color .3s ease;opacity:0;pointer-events:none;-webkit-transform:translateX(20px);transform:translateX(20px);outline:none;font-family:inherit;line-height:1.4;white-space:nowrap;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;box-shadow:0 4px 24px rgba(0,0,0,.4)}.skip-intro-button.visible{opacity:1;pointer-events:auto;-webkit-transform:translateX(0);transform:translateX(0)}.skip-intro-button:focus,.skip-intro-button:hover{border-color:rgba(255,255,255,.6);background:rgba(0,0,0,.8)}.skip-intro-content{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;padding:14px 28px;position:relative;z-index:2}.skip-intro-content:hover{background:rgba(255,255,255,.08)}.skip-intro-icon{width:20px;height:20px;-webkit-flex-shrink:0;flex-shrink:0;opacity:.9;margin-left:10px}.skip-intro-progress{position:absolute;bottom:0;left:0;height:3px;background:linear-gradient(90deg,rgba(255,255,255,.9),rgba(200,200,255,.7));border-radius:0 0 10px 10px;transition:width .1s linear;z-index:3}.skip-intro-badge{font-size:.7em;opacity:.6;margin-left:16px;font-weight:400}.skip-intro-hint{font-size:.7em;opacity:.7;margin-left:18px;font-weight:400;border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:1px 6px;letter-spacing:.5px}" +
+    var UI_CSS = ".skip-intro-button{position:absolute;right:40px;bottom:180px;padding:0;background:rgba(0,0,0,.65);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1.5px solid rgba(255,255,255,.2);border-radius:12px;color:#fff;font-size:1em;cursor:pointer;z-index:9999;-webkit-transition:opacity .4s ease,-webkit-transform .4s ease,border-color .3s ease;transition:opacity .4s ease,transform .4s ease,border-color .3s ease;opacity:0;pointer-events:none;-webkit-transform:translateX(20px);transform:translateX(20px);outline:none;font-family:inherit;line-height:1.4;white-space:nowrap;overflow:hidden;display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-orient:vertical;-webkit-flex-direction:column;flex-direction:column;box-shadow:0 4px 24px rgba(0,0,0,.4)}.skip-intro-button.visible{opacity:1;pointer-events:auto;-webkit-transform:translateX(0);transform:translateX(0)}.skip-intro-button:focus,.skip-intro-button:hover{border-color:rgba(255,255,255,.6);background:rgba(0,0,0,.8)}.skip-intro-content{display:-webkit-box;display:-webkit-flex;display:flex;-webkit-box-align:center;-webkit-align-items:center;align-items:center;padding:14px 28px;position:relative;z-index:2}.skip-intro-content:hover{background:rgba(255,255,255,.08)}.skip-intro-icon{width:20px;height:20px;-webkit-flex-shrink:0;flex-shrink:0;opacity:.9;margin-left:10px}.skip-intro-progress{position:absolute;bottom:0;left:0;width:100%;height:3px;background:linear-gradient(90deg,rgba(255,255,255,.9),rgba(200,200,255,.7));border-radius:0 0 10px 10px;-webkit-transform-origin:0 50%;transform-origin:0 50%;-webkit-transform:scaleX(0);transform:scaleX(0);-webkit-transition:-webkit-transform .1s linear;transition:transform .1s linear;z-index:3}.skip-intro-badge{font-size:.7em;opacity:.6;margin-left:16px;font-weight:400}.skip-intro-hint{font-size:.7em;opacity:.7;margin-left:18px;font-weight:400;border:1px solid rgba(255,255,255,.35);border-radius:4px;padding:1px 6px;letter-spacing:.5px}" +
         ".skip-intro-sub{font-size:.75em;opacity:.7;padding:0 28px 12px;margin-top:-8px;max-width:30em;overflow:hidden;text-overflow:ellipsis;position:relative;z-index:2}" +
         ".skip-intro-warn{position:absolute;right:40px;bottom:180px;padding:10px 20px;background:rgba(0,0,0,.55);border-radius:10px;color:#fff;font-size:.9em;line-height:1.4;opacity:0;-webkit-transition:opacity .3s ease;transition:opacity .3s ease;pointer-events:none;z-index:9998;white-space:nowrap;max-width:40em;overflow:hidden;text-overflow:ellipsis}.skip-intro-warn.visible{opacity:.9}" +
         ".skip-intro-marks{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}.skip-intro-mark{position:absolute;top:0;height:100%;-webkit-border-radius:5em;border-radius:5em;background-color:rgba(110,219,255,.5)}.skip-intro-mark--weak{opacity:.5}.skip-intro-mark--ad{background-color:rgba(252,198,60,.5)}" +
@@ -3300,6 +3360,7 @@
         _fadeTimer: null,
         _hideTimer: null,
         _showTimer: null,
+        _progressTimer: null,
         _countdownTimer: null,
         _cancelled: false,
 
@@ -3336,7 +3397,7 @@
             el.appendChild(sub);
             var progress = document.createElement('div');
             progress.className = 'skip-intro-progress';
-            progress.style.width = '0%';
+            progress.style.webkitTransform = progress.style.transform = 'scaleX(0)';
             el.appendChild(progress);
             content.addEventListener('click', function (e) {
                 if (e && e.preventDefault) e.preventDefault();
@@ -3354,7 +3415,8 @@
         },
 
         _clearTimers: function () {
-            if (this._countdownTimer) { clearInterval(this._countdownTimer); this._countdownTimer = null; }
+            if (this._countdownTimer) { clearTimeout(this._countdownTimer); this._countdownTimer = null; }
+            if (this._progressTimer) { clearTimeout(this._progressTimer); this._progressTimer = null; }
             if (this._hideTimer) { clearTimeout(this._hideTimer); this._hideTimer = null; }
             if (this._showTimer) { clearTimeout(this._showTimer); this._showTimer = null; }
         },
@@ -3374,6 +3436,7 @@
             this._opts = opts;
             this._visible = true;
             this._cancelled = false;
+            Keys.resetEnter();
             if (opts.countdown) BackGuard.arm();
             else BackGuard.release(false);
             this._label.textContent = opts.label;
@@ -3382,7 +3445,8 @@
             this._hint.textContent = opts.hint || '';
             this._sub.textContent = opts.sub || '';
             this._sub.style.display = opts.sub ? '' : 'none';
-            this._progress.style.width = '0%';
+            this._progress.style.webkitTransition = this._progress.style.transition = 'none';
+            this._progress.style.webkitTransform = this._progress.style.transform = 'scaleX(0)';
             if (opts.countdown) this._el.classList.add('countdown');
             else this._el.classList.remove('countdown');
             if (created) {
@@ -3394,15 +3458,18 @@
                 this._el.classList.add('visible');
             }
             if (opts.countdown) {
-                var started = now();
-                this._countdownTimer = setInterval(function () {
-                    var k = Math.min(1, (now() - started) / COUNTDOWN_MS);
-                    if (self._progress) self._progress.style.width = (100 * k) + '%';
-                    if (k >= 1) {
-                        self._clearTimers();
-                        self.trigger('skip');
-                    }
-                }, 50);
+                var durSec = (COUNTDOWN_MS / 1000) + 's';
+                this._progressTimer = setTimeout(function () {
+                    self._progressTimer = null;
+                    if (!self._visible || !self._progress || !self.isCountdown()) return;
+                    self._progress.style.webkitTransition = '-webkit-transform ' + durSec + ' linear';
+                    self._progress.style.transition = 'transform ' + durSec + ' linear';
+                    self._progress.style.webkitTransform = self._progress.style.transform = 'scaleX(1)';
+                }, 20);
+                this._countdownTimer = setTimeout(function () {
+                    self._clearTimers();
+                    self.trigger('skip');
+                }, COUNTDOWN_MS);
             } else if (opts.timeout > 0) {
                 this._hideTimer = setTimeout(function () {
                     self._hideTimer = null;
@@ -3599,12 +3666,16 @@
             return true;
         },
 
+        resetEnter: function () {
+            this._enterDownAt = 0;
+        },
+
         _onKeypad: function (phase, e) {
             if (!e) return;
             var code = keyCodeOf(parseInt(e.code, 10), e.event), held = 0;
             if (contains(ENTER_CODES, code)) {
                 if (phase === 'keydown') {
-                    if (!this._enterDownAt) this._enterDownAt = now();
+                    if (!this._enterDownAt || (!(e.event && e.event.repeat) && now() - this._enterDownAt > 2500)) this._enterDownAt = now();
                 } else {
                     held = this._enterDownAt ? now() - this._enterDownAt : 0;
                     this._enterDownAt = 0;
@@ -3668,7 +3739,7 @@
 
         seriesItems: function (card, back) {
             var self = this, tmdb = Logic.seriesId(card), s = Series.get(tmdb), items = [], marks = UserMarks.seriesIds(tmdb).length;
-            var movie = !!(card.title && !card.name);
+            var movie = !Logic.isSeriesCard(card);
             items.push({
                 title: tr('menu_mode', { mode: tr(SERIES_MODES[s.mode]).toLowerCase() }),
                 subtitle: tr(movie ? 'menu_only_movie' : 'menu_only_series'),
@@ -4110,10 +4181,111 @@
         }
     };
 
+    // ---------- Интеграция со встроенным пропуском сегментов Lampa ----------
+    // Отдельный адаптер для data.segments: перехват таймкодов от источника видео до обработчика Lampa,
+    // проверка видимости отметок на шкале Lampa и страховочная перемотка при неизвестной длине видео (NaN).
+    var LampaNative = {
+        _raw: null,         // data.segments, по которым сейчас пропускает Lampa
+        _seen: {},          // сегменты Lampa, в которые уже входили (одна попытка на сегмент, как у самой Lampa)
+        _help: null,        // активная страховочная перемотка: { start, end, at, n }
+        helped: 0,
+
+        reset: function (raw) {
+            this._raw = raw || null;
+            this._seen = {};
+            this._help = null;
+            this.helped = 0;
+        },
+
+        // Источник видео (балансер) передаёт таймкоды в data.segments, и их пропускает Lampa по своим настройкам. Плагин
+        // берёт их себе: на время рассылки 'start' Lampa получает пустые сегменты (её Segments.set берёт из data.segments
+        // только массивы, app.min.js L21269-21315), исходные плагин читает из _skip_intro_source, после рассылки data.segments
+        // возвращается как было. 'start' рассылается только для встроенного плеера (play -> lauch, L36338-36348): внешние плееры
+        // (Android, Apple TV) запускаются раньше и получают data.segments как есть (start$6, L36148-36254). Обработчик Lampa
+        // подписан раньше плагина, поэтому подмена — в send
+        hookStart: function (sourceFor) {
+            var l = Lampa.Player && Lampa.Player.listener;
+            if (!l || typeof l.send !== 'function' || l.send.__skipIntro) return;
+            var send = l.send;
+            var hooked = function (type, data) {
+                var raw = null;
+                if (type === 'start') {
+                    try { raw = sourceFor(data); } catch (e) { raw = null; }
+                    if (raw) data.segments = { skip: [], ad: [], _skip_intro_source: raw };
+                }
+                try {
+                    return send.apply(this, arguments);
+                } finally {
+                    if (raw && data.segments && data.segments._skip_intro_source === raw) data.segments = raw;
+                }
+            };
+            hooked.__skipIntro = true;
+            l.send = hooked;
+        },
+
+        // Lampa 3.4.4 рисует свои отметки только на 'loadeddata' и при смене сегментов с длиной из video.duration;
+        // если длина тогда была неизвестна, ширина отметок 0; без position: absolute отметки тоже не видны
+        marksOk: function () {
+            try {
+                var list = document.querySelectorAll('.player-panel__timeline-segments .player-panel__timeline-segment');
+                for (var i = 0; i < list.length; i++) {
+                    if (!(parseFloat(list[i].style.width) > 0)) continue;
+                    if (!window.getComputedStyle || window.getComputedStyle(list[i]).position === 'absolute') return true;
+                }
+            } catch (e) {}
+            return false;
+        },
+
+        // Встроенный пропуск Lampa 3.4.4: при входе в сегмент Lampa один раз отмечает его просмотренным и ставит
+        // video.currentTime = Math.min(video.duration, конец сегмента) (app.min.js L21276-21283, L25002-25005). Пока длина
+        // видео неизвестна (NaN), это ошибка «non-finite», и сегмент остаётся непропущенным. Тогда перематывает плагин —
+        // только если в настройках Lampa для пропуска выбрано «автоматически» (то же условие, что у самой Lampa)
+        tick: function () {
+            var v = getVideo(), h = this._help;
+            if (!v || !this._raw) return;
+            var t = v.currentTime;
+            if (!(t >= 0)) return;
+            if (h) {
+                if (t >= h.end - 1) {
+                    log('Plugin skip worked, position', fmtTime(t));
+                    this._help = null;
+                } else if (t < h.start - 1) {
+                    this._help = null;
+                } else if (now() - h.at >= 1000) {
+                    if (h.n >= 3) {
+                        log('Plugin skip did not work after', h.n, 'attempts, position', fmtTime(t));
+                        this._help = null;
+                    } else {
+                        h.n++;
+                        h.at = now();
+                        seekTo(h.end);
+                    }
+                }
+                return;
+            }
+            var seg = Logic.lampaSkipAt(this._raw, t);
+            if (!seg) return;
+            var key = seg.start + '-' + seg.end;
+            if (this._seen[key]) return;
+            this._seen[key] = true;
+            if (!(typeof v.duration === 'number' && isNaN(v.duration))) return;
+            var mode = 'auto';
+            try { mode = Lampa.Storage.get('player_segments_' + (seg.type === 'ad' ? 'ad' : 'skip'), 'auto'); } catch (e) {}
+            if (mode !== 'auto' || seg.end - t < 1) return;
+            log('Lampa\'s built-in skip cannot work while the video length is unknown (' + seg.type + ' ' + fmtTime(seg.start) + '\u2013' +
+                fmtTime(seg.end) + ') — plugin skips to', fmtTime(seg.end));
+            this._help = { start: seg.start, end: seg.end, at: now(), n: 1 };
+            this.helped++;
+            seekTo(seg.end);
+            lampaSkippedBell();
+        }
+    };
+
 
     // ---------- Контроллер: одна сессия воспроизведения ----------
     var PREFETCH_DELAY = 1e4;       // мс после старта серии: предзагрузка таймкодов следующей серии
     var IMDB_WAIT = 3e3;            // мс: сколько ждать imdb_id из TMDB (через Lampa) до запуска загрузки
+    var DURATION_WAIT = 3500;       // мс: сколько ждать длительность видео до запроса без неё (после 500 мс защиты от старого элемента)
     var MIN_MOVIE = 1200;           // с: короче — не фильм (трейлер, ролик), плагин молчит
     var MIN_EPISODE = 60;           // с: короче — не серия
     var YOUTUBE_RE = /(?:youtube\.com|youtu\.be)\//i;
@@ -4141,14 +4313,11 @@
         _detect: '',
         _active: null,
         _skipped: {},
+        _counted: {},
         _dismissed: {},
         _marksAt: 0,
         _marks: null,       // что с отметками на шкале: { st: drawn | lampa | noduration | nohost | short, n, has }
         _lampaSegs: [],     // сегменты, которые Lampa получила от источника видео (плагин в ожидании 'lampa') — для отметок
-        _lampaRaw: null,    // data.segments, по которым пропускает Lampa (от источника или от плагина в режиме передачи)
-        _helpSeen: {},      // сегменты Lampa, в которые уже входили (Lampa пробует пропустить каждый один раз)
-        _help: null,        // своя перемотка вместо неудавшейся у Lampa: { start, end, at, n }
-        _helped: 0,
         _source: null,      // data.segments от источника видео, которые пропускает плагин (Lampa их не получила)
         _seek: null,        // проверка своей перемотки: { k, target, from, first, at, n }
         _waitReady: {},     // автопропуск ждёт готовности видео: ключ сегмента -> с какого момента
@@ -4171,13 +4340,13 @@
             function on(listener, name, fn) {
                 try { if (listener && typeof listener.follow === 'function') listener.follow(name, fn); } catch (e) {}
             }
-            this._hookStart();
+            LampaNative.hookStart(function (data) { return self._sourceFor(data); });
             on(Lampa.Player.listener, 'create', function (e) { self._onCreate(e); });
             on(Lampa.Player.listener, 'start', function (data) { self._onPlayerStart(data); });
             on(Lampa.Player.listener, 'destroy', function () { self._onDestroy(); });
             if (Lampa.PlayerVideo) {
                 on(Lampa.PlayerVideo.listener, 'timeupdate', function (e) { self._onTimeUpdate(e); });
-                on(Lampa.PlayerVideo.listener, 'loadeddata', function () { self._drawMarks(true); });
+                on(Lampa.PlayerVideo.listener, 'loadeddata', function () { self._dataLoaded = true; self._drawMarks(true); });
             }
             if (Lampa.PlayerPlaylist) on(Lampa.PlayerPlaylist.listener, 'set', function () { self._schedulePrefetch(); });
             this._initHdr();
@@ -4210,6 +4379,8 @@
             this._segLog = '';
             this._post = null;
             this._duration = 0;
+            this._dataLoaded = false;
+            this._durPromise = null;
             this._mode = 'default';
             this._idle = '';
             this._native = false;
@@ -4218,14 +4389,12 @@
             this._detect = '';
             this._active = null;
             this._skipped = {};
+            this._counted = {};
             this._dismissed = {};
             this._marksAt = 0;
             this._marks = null;
             this._lampaSegs = [];
-            this._lampaRaw = null;
-            this._helpSeen = {};
-            this._help = null;
-            this._helped = 0;
+            LampaNative.reset(null);
             this._source = null;
             this._seek = null;
             this._waitReady = {};
@@ -4307,8 +4476,7 @@
                 torr: Torr.target(data),
                 key: null
             };
-            var series = !!(card.name && !card.title) || !!card.number_of_seasons || !!card.first_air_date;
-            if (se.season !== null && se.episode !== null) series = true;
+            var series = Logic.isSeriesCard(card, se);
             if (series) {
                 if (se.season === null || se.episode === null) return null;
                 ctx.season_hint = Logic.seasonHint(card, se.season);
@@ -4383,33 +4551,6 @@
             return has;
         },
 
-        // ---------- Таймкоды от источника видео — по настройкам плагина ----------
-        // Источник видео (балансер) передаёт таймкоды в data.segments, и их пропускает Lampa по своим настройкам. Плагин
-        // берёт их себе: на время рассылки 'start' Lampa получает пустые сегменты (её Segments.set берёт из data.segments
-        // только массивы, app.min.js L21269-21315), исходные плагин читает из _skip_intro_source, после рассылки data.segments
-        // возвращается как было. 'start' рассылается только для встроенного плеера (play -> lauch, L36338-36348): внешние плееры
-        // (Android, Apple TV) запускаются раньше и получают data.segments как есть (start$6, L36148-36254). Обработчик Lampa
-        // подписан раньше плагина, поэтому подмена — в send
-        _hookStart: function () {
-            var self = this, l = Lampa.Player && Lampa.Player.listener;
-            if (!l || typeof l.send !== 'function' || l.send.__skipIntro) return;
-            var send = l.send;
-            var hooked = function (type, data) {
-                var raw = null;
-                if (type === 'start') {
-                    try { raw = self._sourceFor(data); } catch (e) { raw = null; }
-                    if (raw) data.segments = { skip: [], ad: [], _skip_intro_source: raw };
-                }
-                try {
-                    return send.apply(this, arguments);
-                } finally {
-                    if (raw && data.segments && data.segments._skip_intro_source === raw) data.segments = raw;
-                }
-            };
-            hooked.__skipIntro = true;
-            l.send = hooked;
-        },
-
         // Таймкоды источника, которые берёт плагин. Не берёт: плагин выключен, включена передача таймкодов в Lampa
         // (тогда всё как раньше — пропускает Lampa), видео не серия и не фильм (или фильмы в настройках выключены)
         _sourceFor: function (data) {
@@ -4481,7 +4622,7 @@
                 log('Video source segments are skipped by the plugin settings (Lampa got none):', this._segText(Logic.fromLampaSegments(source)));
             }
             this._native = !!(data && data.segments && data.segments._skip_intro);
-            if (this._native || hasNativeSegments(data)) this._lampaRaw = data.segments;
+            if (this._native || hasNativeSegments(data)) LampaNative.reset(data.segments);
             if (!this._native && hasNativeSegments(data)) {
                 log('Lampa has its own skip segments for this video — plugin stays idle');
                 this._setIdle('lampa');
@@ -4495,12 +4636,26 @@
             this._load();
         },
 
+        _waitDur: function (isCurrent) {
+            if (this._durPromise) return this._durPromise;
+            var self = this;
+            this._durPromise = delay(500).then(function () {
+                if (!isCurrent()) return 0;
+                return Net.waitDuration(isCurrent, DURATION_WAIT, function () { return self._dataLoaded; });
+            }).then(function (d) {
+                if (d && isCurrent()) self._lastDuration = d;     // для кэша на 'create' следующего запуска
+                return d;
+            });
+            return this._durPromise;
+        },
+
         _load: function () {
             var self = this, ctx = this._ctx, session = this._session;
             function isCurrent() { return self._session === session; }
             this._records = {};
             this._loadDone = false;
             this._detect = '';
+            this._durPromise = null;
             // imdb_id нужен только IntroDB/IntroHater: остальные источники стартуют сразу, не дожидаясь TMDB
             var imdbP = this._ensureImdb(ctx).then(function (id) {
                 if (isCurrent() && !id) log('No imdb_id for', ctx.key, '— IntroDB/IntroHater skipped');
@@ -4515,12 +4670,7 @@
                     imdb: waitImdb ? imdbP : null,
                     // длительность берём не сразу: на 'start' элемент видео ещё может отдавать старую
                     duration: function () { return 0; },
-                    waitDuration: function () {
-                        return delay(500).then(function () { return isCurrent() ? Net.waitDuration(isCurrent) : 0; }).then(function (d) {
-                            if (d && isCurrent()) self._lastDuration = d;     // для кэша на 'create' следующего запуска
-                            return d;
-                        });
-                    },
+                    waitDuration: function () { return self._waitDur(isCurrent); },
                     drop: function (id) {
                         if (isCurrent()) self._ids = self._ids.filter(function (x) { return x !== id; });
                     },
@@ -4557,7 +4707,7 @@
             });
             if (!need.intro && !need.credits) return;
             this._detect = 'run';
-            Net.waitDuration(isCurrent).then(function (dur) {
+            this._waitDur(isCurrent).then(function (dur) {
                 if (!isCurrent()) return;
                 var variant = dur ? 'L' + Logic.bucket(dur) : '', cached = Store.getRecord(ctx, 'det', variant);
                 if (cached) {
@@ -4645,7 +4795,17 @@
                 log('Segments:', segLog, dur ? '| length ' + Math.round(dur) + ' s' : '');
             }
             this._combined = c;
-            this._post = c.post && c.post.start >= 0 ? { start: Math.max(0, c.post.start + s.shift), end: c.post.end ? c.post.end + s.shift : 0 } : null;
+            var postShift = s.shift;
+            for (var pi = 0; pi < segs.length; pi++) {
+                if (segs[pi].type === 'credits' && typeof segs[pi].shift === 'number') { postShift = segs[pi].shift; break; }
+            }
+            if (c.post && c.post.start >= 0) {
+                var ps = Math.max(0, round3(c.post.start + postShift));
+                var pe = c.post.end ? round3(c.post.end + postShift) : 0;
+                this._post = (!c.post.end || pe > ps) ? { start: ps, end: Math.max(0, pe) } : null;
+            } else {
+                this._post = null;
+            }
             this._segments = segs;
             if (this._active) {
                 var still = this._byKey(this._active.k);
@@ -4675,7 +4835,7 @@
             if (!force && t - this._marksAt < 5000) return;
             this._marksAt = t;
             if (this._idle === 'lampa') return this._drawLampaMarks();
-            if (this._native && this._lampaMarksOk()) {
+            if (this._native && LampaNative.marksOk()) {
                 Marks.clear();
                 return this._marksState('lampa');
             }
@@ -4696,7 +4856,7 @@
         // а сегменты остаются как есть (Segments.adjust без длины их не пересчитывает) — тогда их рисует плагин
         _drawLampaMarks: function () {
             if (!this._lampaSegs.length) return;
-            if (this._lampaMarksOk()) {
+            if (LampaNative.marksOk()) {
                 Marks.clear();
                 return this._marksState('lampa');
             }
@@ -4707,20 +4867,6 @@
             }
             var n = Marks.draw(this._lampaSegs, dur, true);
             this._marksState(n < 0 ? 'nohost' : 'drawn', n, dur);
-        },
-
-        // Режим «Отдавать таймкоды в Lampa»: Lampa 3.4.4 рисует свои отметки только на 'loadeddata' и при смене сегментов,
-        // с длиной из video.duration; если длина тогда была неизвестна, ширина отметок 0 — тогда рисуем свои.
-        // Без стилей сегментов (нет position: absolute) отметки Lampa тоже не видны — тогда тоже рисуем свои
-        _lampaMarksOk: function () {
-            try {
-                var list = document.querySelectorAll('.player-panel__timeline-segments .player-panel__timeline-segment');
-                for (var i = 0; i < list.length; i++) {
-                    if (!(parseFloat(list[i].style.width) > 0)) continue;
-                    if (!window.getComputedStyle || window.getComputedStyle(list[i]).position === 'absolute') return true;
-                }
-            } catch (e) {}
-            return false;
         },
 
         // Для «Источников» в меню плеера и журнала: почему отметок нет на шкале (одна запись на изменение)
@@ -4744,59 +4890,15 @@
             return m.st === 'noduration' || m.st === 'nohost' || m.st === 'lampa' ? tr('marks_' + m.st) : '';
         },
 
-        // Встроенный пропуск Lampa 3.4.4: при входе в сегмент Lampa один раз отмечает его просмотренным и ставит
-        // video.currentTime = Math.min(video.duration, конец сегмента) (app.min.js L21276-21283, L25002-25005). Пока длина
-        // видео неизвестна (NaN), это ошибка «non-finite», и сегмент так и остаётся непропущенным. Тогда перематывает плагин —
-        // только если в настройках Lampa для пропуска выбрано «автоматически» (то же условие, что у самой Lampa)
-        _helpLampaSkip: function () {
-            var v = getVideo(), h = this._help;
-            if (!v || !this._lampaRaw) return;
-            var t = v.currentTime;
-            if (!(t >= 0)) return;
-            if (h) {                                    // проверяем свою перемотку
-                if (t >= h.end - 1) {
-                    log('Plugin skip worked, position', fmtTime(t));
-                    this._help = null;
-                } else if (t < h.start - 1) {
-                    this._help = null;                  // перемотали назад — не мешаем
-                } else if (now() - h.at >= 1000) {
-                    if (h.n >= 3) {
-                        log('Plugin skip did not work after', h.n, 'attempts, position', fmtTime(t));
-                        this._help = null;
-                    } else {
-                        h.n++;
-                        h.at = now();
-                        seekTo(h.end);
-                    }
-                }
-                return;
-            }
-            var seg = Logic.lampaSkipAt(this._lampaRaw, t);
-            if (!seg) return;
-            var key = seg.start + '-' + seg.end;
-            if (this._helpSeen[key]) return;
-            this._helpSeen[key] = true;
-            if (!(typeof v.duration === 'number' && isNaN(v.duration))) return;    // длина известна — Lampa перемотает сама
-            var mode = 'auto';      // как Lampa (L25002-25003): своя настройка у рекламы и у остальных сегментов
-            try { mode = Lampa.Storage.get('player_segments_' + (seg.type === 'ad' ? 'ad' : 'skip'), 'auto'); } catch (e) {}
-            if (mode !== 'auto' || seg.end - t < 1) return;
-            log('Lampa\'s built-in skip cannot work while the video length is unknown (' + seg.type + ' ' + fmtTime(seg.start) + '\u2013' +
-                fmtTime(seg.end) + ') — plugin skips to', fmtTime(seg.end));
-            this._help = { start: seg.start, end: seg.end, at: now(), n: 1 };
-            this._helped++;
-            seekTo(seg.end);
-            lampaSkippedBell();                     // как после удачного пропуска самой Lampa — без отдельного сообщения плагина
-        },
-
         // ---------- Воспроизведение ----------
         _onTimeUpdate: function (e) {
             if (this._idle === 'lampa') {           // пропускает Lampa; следим за её отметками и за её пропуском
-                this._helpLampaSkip();
+                LampaNative.tick();
                 return this._drawMarks(false);
             }
             if (!this._ctx || this._idle) return;
             if (this._native) {                     // пропуском занимается Lampa; проверяем её отметки и её пропуск
-                this._helpLampaSkip();
+                LampaNative.tick();
                 return this._drawMarks(false);
             }
             if (!Settings.isEnabled()) {
@@ -4825,7 +4927,7 @@
                 if (this._active) this._hideButton();
                 return;
             }
-            var seg = Logic.findSegment(segs, time);
+            var seg = this._inPost(time) ? null : Logic.findSegment(segs, time);
             if (!seg) {
                 this._dismissed = {};
                 if (this._active) this._hideButton();
@@ -4847,11 +4949,19 @@
             return Logic.isTail(seg, dur, Logic.chainEnd(seg, this._enabled(), null));
         },
 
-        // Сцена после титров (IntroDB post_credits): хвост не пропускаем дальше её начала
-        _postFor: function (seg, dur) {
+        _inPost: function (time) {
+            var p = this._post;
+            if (!p || typeof time !== 'number') return false;
+            return time >= p.start && (p.end > p.start ? time < p.end : time < p.start + 5);
+        },
+
+        // Сцена после титров (IntroDB post_credits): хвост не пропускаем дальше её начала (и не перематываем к ней назад, если она уже позади)
+        _postFor: function (seg, dur, time) {
             var p = this._post;
             if (!p || !seg || (seg.type !== 'credits' && seg.type !== 'preview')) return null;
             if (p.start < seg.start || (dur && p.start >= dur - 1)) return null;
+            var t = typeof time === 'number' ? time : videoTime();
+            if (t >= p.start - 0.5) return null;
             return p;
         },
 
@@ -5007,6 +5117,12 @@
             seekTo(h.target);
         },
 
+        _addStat: function (seg, saved) {
+            if (!seg || this._counted[seg.k]) return;
+            this._counted[seg.k] = true;
+            Stats.add(seg.type, saved);
+        },
+
         // -> 'seek' | 'post' | 'to_end' | 'next' | 'end'
         _doSkip: function (seg, auto) {
             this._skipped[seg.k] = true;
@@ -5018,21 +5134,21 @@
             var end = tailLike ? Logic.chainEnd(seg, this._enabled(), null) : seg.end;
             try {
                 if (tailLike && Logic.isTail(seg, dur, end)) {
-                    var post = this._postFor(seg, dur);
+                    var post = this._postFor(seg, dur, t);
                     if (post) {
                         this._seekChecked(seg, post.start, t);
-                        Stats.add(seg.type, post.start - t);
+                        this._addStat(seg, post.start - t);
                         log('Skip', seg.type, '-> post-credits scene at', post.start, auto ? '(auto)' : '(manual)');
                         return 'post';
                     }
-                    Stats.add(seg.type, dur ? dur - t : 0);
+                    this._addStat(seg, dur ? dur - t : 0);
                     how = goNext();
                     log('Skip', seg.type, 'at the end of the episode ->', how, auto ? '(auto)' : '(manual)');
                     return how;
                 }
                 var target = dur ? Math.min(end, dur) : end;
                 this._seekChecked(seg, target, t);
-                Stats.add(seg.type, target - t);
+                this._addStat(seg, target - t);
                 log('Skipped', seg.type, 'to', target, auto ? '(auto)' : '(manual)');
                 return 'seek';
             } catch (e) {
@@ -5081,6 +5197,11 @@
             if (!tmdb) {
                 this._prefetched = {};
                 this._imdb = {};
+                var ffp = window.__lampa_ffp__;
+                if (ffp) {
+                    if (typeof ffp.clear === 'function') ffp.clear();
+                    else if (isObj(ffp._p)) { ffp._p = {}; if (Array.isArray(ffp._order)) ffp._order = []; }
+                }
                 return;
             }
             var id = String(tmdb), p1 = CACHE_PREFIX + id + '_s', p2 = CACHE_PREFIX + 'm' + id;
@@ -5097,11 +5218,19 @@
             clearTimeout(this._prefetchTimer);
             this._prefetchTimer = null;
             this._teardownUI();
+            AudioDet.destroy();
             this._records = {};
             this._combined = null;
             this._segments = [];
+            this._segLog = '';
             this._post = null;
+            this._skipped = {};
+            this._counted = {};
             this._dismissed = {};
+            this._seek = null;
+            this._waitReady = {};
+            this._noAuto = {};
+            this._dropLogged = {};
             this._idle = '';
             this._mode = Series.get(this._ctx.tmdb).mode;
             if (this._mode === 'off') return this._setIdle('series');
@@ -5124,7 +5253,7 @@
         describe: function () {
             var ctx = this._ctx, self = this;
             if (!ctx) return '';
-            var helped = this._helped ? '. ' + tr('desc_helped', { n: this._helped }) : '';
+            var helped = LampaNative.helped ? '. ' + tr('desc_helped', { n: LampaNative.helped }) : '';
             if (this._idle === 'lampa') {
                 var mk = this._marksText();
                 return tr('desc_lampa') + helped + (mk ? '. ' + mk : '');
@@ -5219,15 +5348,18 @@
         T.Keys = Keys;
         T.Menu = Menu;
         T.Diag = Diag;
+        T.LampaNative = LampaNative;
         T.Controller = Controller;
         T.renamePluginEntry = renamePluginEntry;
         T.goNext = goNext;
         T.boot = boot;
     }
 
+    var bootTries = 0, BOOT_MAX = 120;
     function boot() {
+        if (Controller._inited) return;
         if (window.Lampa && Lampa.SettingsApi && Lampa.Player && Lampa.Player.listener && Lampa.Storage) Controller.init();
-        else setTimeout(boot, 500);
+        else if (++bootTries < BOOT_MAX) setTimeout(boot, 500);
     }
 
     function follow() {
@@ -5241,10 +5373,13 @@
     if (window.Lampa && Lampa.Listener) {
         follow();
     } else {
+        var waitTries = 0, WAIT_MAX = 200;
         var waitLampa = setInterval(function () {
             if (window.Lampa && Lampa.Listener) {
                 clearInterval(waitLampa);
                 follow();
+            } else if (++waitTries >= WAIT_MAX) {
+                clearInterval(waitLampa);
             }
         }, 300);
     }
