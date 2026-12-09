@@ -6,6 +6,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `tools/check-publish.js`: scans for leaked IPv6 addresses (allowing `::1`, `fe80::1` and RFC 3849 `2001:db8::/32`) and exports `scanLine` for unit testing.
+- `package-lock.json`, `npm` updates in `.github/dependabot.yml`, and an automated Playwright `e2e` job in `.github/workflows/ci.yml`.
+- `src/78_lampa_native.js` (`LampaNative`): dedicated adapter module for Lampa's built-in `data.segments` skip integration, separated from `src/80_controller.js`.
+
+### Changed
+
+- **Security & privacy (`Logic.scrub`):** masks `Authorization: Basic/Bearer` credentials, standalone `Bearer/Basic` tokens, protocol-relative URLs (`//host/…`), and secrets, paths and compressed IPv6 addresses serialized inside JSON strings.
+- **Security (`proxy/introdb_proxy.py`):** sends `X-Content-Type-Options: nosniff` on all responses, rejects non-JSON `2xx` upstream responses (`502`), serves non-JSON upstream error bodies as `text/plain`, validates `Access-Control-Request-Headers` against CRLF/non-token characters, coalesces upstream error responses in singleflight (`_Flight`), bounds worker threads (`BoundedHTTPServer`, 32 threads), suppresses `BrokenPipeError`/`ConnectionResetError` tracebacks on early client disconnects, avoids reverse-DNS lookups in `address_string()`, and handles `SIGTERM`.
+- **Security (`e2e/server.js`):** blocks path traversal outside configured roots (`403`), handles malformed percent-encoding (`400`) and invalid `Range` headers (`416`), and scopes static file `Access-Control-Allow-Origin` to `127.0.0.1`.
+- **Security (`.github/workflows/`):** pins all GitHub Actions to full 40-character commit SHAs and runs `node tools/check-publish.js --strict` in both `ci.yml` and `pages.yml`.
+- **Performance (`Button`, `Subs`, `Logic.parseAss`):** animates the countdown progress bar via GPU-composited `transform: scaleX` (with `-webkit-` prefixes) instead of `50 ms` `style.width` polling; limits subtitle downloads and `parseAss`/`parseSrtVtt` to 2 MB / 15,000 cues without full-file `.split('\n')` allocations.
+- **TV reliability (`Loader` / `Controller` / `Store`):** deduplicates duration waiting (`_waitDur`, max 4 s, immediate fallback when `loadeddata` reports `NaN`/`Infinity`); protects `skip3_*` cache from eviction on cold-booting TV boxes before NTP clock sync (`CLOCK_MIN`); caps `boot()` / `waitLampa` polling retries.
+
+### Fixed
+
+- `Controller.reload()` now resets `_skipped`, `_counted`, `_noAuto`, `_waitReady`, `_seek`, `_segLog` and `_dropLogged` so newly added manual marks or cleared caches take effect immediately in the active session.
+- `post_credits` handling: applies `autoShift` together with `credits`, ignores skip triggers while playing the post-credits scene itself (`_inPost`), and never rewinds backwards to `post.start`.
+- `Anime._pair`: no longer caches a false 12-hour `empty` record when one parallel Aniskip request returns `404` and the other fails with a network/HTTP error.
+- `Keys._onKeypad`: resets stuck `_enterDownAt` timestamps when the skip button appears or after 2.5 s so a lost `keyup` does not block the next `OK` press.
+- `AudioDet`: keeps `MediaElementAudioSourceNode` wired directly to `destination` (`video.__skipIntroAudio`) with `AnalyserNode` as a side-tap, preventing muted audio or `InvalidStateError` when `<video>` is reused.
+- `Loader._fetch`: avoids setting a false `working` diagnostic status for `Aniskip` when ARM finds no anime mapping for an incomplete series card.
+- `Stats` & `seekTo`: prevents double-counting statistics after failed auto-seek retries fall back to the manual button, and uses `video.seekable` for `seekTo(-1)` when `video.duration` is `NaN`.
+- `sharedFfp` (`window.__lampa_ffp__`): includes `auth` in cache keys and clears cached promises on global `Controller.clearMemory()`.
+- Unified `Logic.isSeriesCard` across `Controller._extractMeta` and `Menu.seriesItems`, and updated `SECURITY.md`, `docs/introdb-proxy*.md` and `README*.md` for `v1.2.x`.
+
 ## [1.2.0] - 2026-12-07
 
 Security hardening, reliability fixes from a full codebase audit, a separate switch for skipping ads from video sources, and IntroDB proxy 1.1.
@@ -252,7 +279,8 @@ First public release.
   starts at 1.0.0; settings, statistics and cached timestamps of those builds are kept (same storage keys).
 - Self-hosted by IP address: Lampa does not add its cache-busting parameter to such URLs, so add `?v=1.0.0` to the plugin URL.
 
-[Unreleased]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/emoorpheus/lampa-skip-intro/releases/tag/v1.0.0

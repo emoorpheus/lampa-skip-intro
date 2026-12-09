@@ -56,7 +56,7 @@ intro, a subtitle heuristic can find it (offered as a button only, never skipped
   [Aniskip](https://aniskip.com) (anime: TMDB → MyAnimeList via [ARM](https://arm.haglund.dev), [AniList](https://anilist.co) search as a fallback),
   MKV chapters via TorrServer, and your own marks. Timestamps that the video source passes to Lampa (for example an online
   balancer) are skipped with the plugin's settings too.
-- **Segments:** intro, recap, credits, preview; credits in movies.
+- **Segments:** intro, recap, credits, preview, and ads (from video sources); credits in movies.
 - **Button or auto-skip:** auto-skip with a countdown that **Back** cancels. A **trust threshold** decides what may be skipped
   automatically: timestamps with few confirmations are only offered as a button.
 - **Next episode** at the credits through Lampa's playlist (the episode is marked as watched); timestamps of the next episode are prefetched.
@@ -204,7 +204,7 @@ http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.0
 | Enable plugin | on | Turns the plugin on or off |
 | Always auto-skip | off | Skip without pressing OK, for timestamps that pass the trust threshold; heuristics are always offered as a button |
 | Auto-skip confidence threshold | low | off / low / medium (2+ confirmations) / high (3+ confirmations); your marks and MKV chapters always pass, Aniskip too (except approximate matches at medium and high). If the first database by priority does not pass and another one does, the segment is skipped automatically: with the first database's timestamps if they lie within the confident segment (± 10 s), otherwise with the confident one's |
-| Segment types | intro, recap, credits on; preview off | Which segments get a button or auto-skip |
+| Segment types | intro, recap, credits, ads on; preview off | Which segments get a button or auto-skip |
 | Movies: skip credits | on | Credits in movies from IntroDB and TheIntroDB; a post-credits scene is kept |
 | Hide the button after | 10 s | While the button is visible, OK skips instead of controlling the player |
 | IntroDB: proxy | empty | `{url}`, `{encoded}` or a prefix; ignored in the Android app |
@@ -240,7 +240,7 @@ The plugin has no server of its own and no analytics. Settings, statistics and t
 | TheIntroDB (`api.theintrodb.org`) | episodes and movies | TMDB id, season, episode, file duration |
 | IntroDB (`api.introdb.app`, or your proxy) | episodes and movies | IMDb id, season, episode (movies: `is_movie=true`) |
 | IntroHater (`introhater.com`) | episodes | IMDb id, season, episode |
-| ARM (`arm.haglund.dev`), AniList (`graphql.anilist.co`) | anime only | TMDB id; title search |
+| ARM (`arm.haglund.dev`), AniList (`graphql.anilist.co`) | anime (or incomplete series cards without genres — ARM only) | TMDB id; title search (confirmed anime only) |
 | Aniskip (`api.aniskip.com`), reading | anime only | MyAnimeList id, episode, episode length |
 | Aniskip, **submitting** | only if **Contribute to Aniskip** is enabled **and** you submit a mark or a vote | segment type, start/end, episode length, a random ID generated on your device |
 | Your TorrServer | torrents | `/ffp` (chapters) and `/subs` requests, with Lampa's TorrServer login if you set one |
