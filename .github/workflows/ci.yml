@@ -17,10 +17,10 @@ jobs:
       matrix:
         node: [18, 22, 24]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ matrix.node }}
       - name: Build (dist/ must be committed and up to date)
@@ -29,5 +29,26 @@ jobs:
           git diff --exit-code -- dist/
       - name: Unit tests
         run: node tests/run_all.js
-      - name: Publish check (IP addresses, e-mails, tokens, personal paths)
-        run: node tools/check-publish.js
+      - name: Publish check (IP addresses, e-mails, tokens, personal paths, placeholders)
+        run: node tools/check-publish.js --strict
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Ensure ffmpeg is installed
+        run: command -v ffmpeg >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: Install devDependencies and Chromium
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+      - name: Prepare Lampa 3.4.4 web build and test videos
+        run: npm run e2e:setup
+      - name: End-to-end tests
+        run: npm run e2e

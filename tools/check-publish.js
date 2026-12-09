@@ -44,10 +44,13 @@ function denyWords() {
 }
 
 const ALLOWED_IPS = /^(127\.0\.0\.1|0\.0\.0\.0|192\.0\.2\.\d+|198\.51\.100\.\d+|203\.0\.113\.\d+)$/;
+const ALLOWED_IPV6 = /^(::1|fe80::1|2001:0?db8(?::|$))/i;
 const ALLOWED_EMAILS = /(@users\.noreply\.github\.com$|^pass@api\.introdb\.app$)/i;
 const RULES = [
     { name: 'IPv4 address', re: /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g,
         ok: (m) => ALLOWED_IPS.test(m) || m.split('.').some((n) => +n > 255) },
+    { name: 'IPv6 address', re: /(?<![:\w])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,6}:(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)?|::[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4})*)(?![:\w])/g,
+        ok: (m) => ALLOWED_IPV6.test(m) },
     { name: 'e-mail address', re: /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, ok: (m) => ALLOWED_EMAILS.test(m) },
     { name: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,})/g },
     { name: 'AWS access key', re: /\bAKIA[0-9A-Z]{16}\b/g },
@@ -60,34 +63,44 @@ const RULES = [
 ];
 const PLACEHOLDERS = /<YOUR_USERNAME>|<YOUR_NAME>/g;
 
-const problems = [], placeholders = [];
-const deny = denyWords();
-for (const rel of files()) {
-    if (rel === SELF || SKIP.some((re) => re.test(rel))) continue;
-    const abs = path.join(ROOT, rel);
-    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
-    const buf = fs.readFileSync(abs);
-    if (buf.indexOf(0) !== -1) continue; // binary
-    const lines = buf.toString('utf8').split('\n');
-    lines.forEach((line, i) => {
-        const at = rel + ':' + (i + 1);
-        for (const r of RULES) {
-            for (const m of line.match(r.re) || []) if (!r.ok || !r.ok(m)) problems.push(at + '  ' + r.name + ': ' + m);
-        }
-        const low = line.toLowerCase();
-        for (const w of deny) if (low.indexOf(w.toLowerCase()) !== -1) problems.push(at + '  denylisted word: ' + w);
-        const p = line.match(PLACEHOLDERS);
-        if (p) placeholders.push(at + '  ' + p.join(', '));
-    });
+function scanLine(line, deny) {
+    const found = [];
+    for (const r of RULES) {
+        for (const m of line.match(r.re) || []) if (!r.ok || !r.ok(m)) found.push(r.name + ': ' + m);
+    }
+    const low = line.toLowerCase();
+    for (const w of deny || []) if (low.indexOf(w.toLowerCase()) !== -1) found.push('denylisted word: ' + w);
+    return found;
 }
-if (placeholders.length) {
-    console.log((strict ? 'ERROR' : 'note') + ': maintainer placeholders left (replace before the first push):');
-    placeholders.forEach((p) => console.log('  ' + p));
+
+if (require.main === module) {
+    const problems = [], placeholders = [];
+    const deny = denyWords();
+    for (const rel of files()) {
+        if (rel === SELF || SKIP.some((re) => re.test(rel))) continue;
+        const abs = path.join(ROOT, rel);
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+        const buf = fs.readFileSync(abs);
+        if (buf.indexOf(0) !== -1) continue; // binary
+        const lines = buf.toString('utf8').split('\n');
+        lines.forEach((line, i) => {
+            const at = rel + ':' + (i + 1);
+            for (const hit of scanLine(line, deny)) problems.push(at + '  ' + hit);
+            const p = line.match(PLACEHOLDERS);
+            if (p) placeholders.push(at + '  ' + p.join(', '));
+        });
+    }
+    if (placeholders.length) {
+        console.log((strict ? 'ERROR' : 'note') + ': maintainer placeholders left (replace before the first push):');
+        placeholders.forEach((p) => console.log('  ' + p));
+    }
+    if (problems.length) {
+        console.log('ERROR: possible private data:');
+        problems.forEach((p) => console.log('  ' + p));
+    }
+    const failed = problems.length || (strict && placeholders.length);
+    console.log(failed ? 'check-publish: FAILED' : 'check-publish: OK (' + (deny.length ? deny.length + ' denylisted words, ' : '') + 'no private data found)');
+    process.exit(failed ? 1 : 0);
+} else {
+    module.exports = { scanLine, RULES };
 }
-if (problems.length) {
-    console.log('ERROR: possible private data:');
-    problems.forEach((p) => console.log('  ' + p));
-}
-const failed = problems.length || (strict && placeholders.length);
-console.log(failed ? 'check-publish: FAILED' : 'check-publish: OK (' + (deny.length ? deny.length + ' denylisted words, ' : '') + 'no private data found)');
-process.exit(failed ? 1 : 0);
