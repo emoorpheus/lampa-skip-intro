@@ -1,5 +1,5 @@
 /*!
- * Skip Intro for Lampa v1.2.0 (MIT License)
+ * Skip Intro for Lampa v1.2.1 (MIT License)
  * Skip button and auto-skip for intros, recaps, credits and previews in TV shows, and for credits in movies.
  * Timestamps: TheIntroDB v4, IntroDB, IntroHater, Aniskip (anime: ARM -> MyAnimeList, AniList search as a fallback),
  * MKV chapters via TorrServer, your own marks. If no database knows the intro, a subtitle heuristic (SRT/VTT/ASS)
@@ -9,7 +9,7 @@
 (function () {
     'use strict';
 
-    var VERSION = "1.2.0";
+    var VERSION = "1.2.1";
     var MIN = 6e4;
     var HOUR = 36e5;
     var DAY = 864e5;

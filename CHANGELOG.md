@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-09
+
+Deep security, privacy, TV playback reliability and performance fixes from a multi-disciplinary engineering audit, **IntroDB proxy 1.2**, and automated E2E testing in CI.
+
 ### Added
 
 - `tools/check-publish.js`: scans for leaked IPv6 addresses (allowing `::1`, `fe80::1` and RFC 3849 `2001:db8::/32`) and exports `scanLine` for unit testing.
@@ -15,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Security & privacy (`Logic.scrub`):** masks `Authorization: Basic/Bearer` credentials, standalone `Bearer/Basic` tokens, protocol-relative URLs (`//host/…`), and secrets, paths and compressed IPv6 addresses serialized inside JSON strings.
-- **Security (`proxy/introdb_proxy.py`):** sends `X-Content-Type-Options: nosniff` on all responses, rejects non-JSON `2xx` upstream responses (`502`), serves non-JSON upstream error bodies as `text/plain`, validates `Access-Control-Request-Headers` against CRLF/non-token characters, coalesces upstream error responses in singleflight (`_Flight`), bounds worker threads (`BoundedHTTPServer`, 32 threads), suppresses `BrokenPipeError`/`ConnectionResetError` tracebacks on early client disconnects, avoids reverse-DNS lookups in `address_string()`, and handles `SIGTERM`.
+- **Security (`proxy/introdb_proxy.py` v1.2):** sends `X-Content-Type-Options: nosniff` on all responses, rejects non-JSON `2xx` upstream responses (`502`), serves non-JSON upstream error bodies as `text/plain`, validates `Access-Control-Request-Headers` against CRLF/non-token characters, coalesces upstream error responses in singleflight (`_Flight`), bounds worker threads (`BoundedHTTPServer`, 32 threads), suppresses `BrokenPipeError`/`ConnectionResetError` tracebacks on early client disconnects, avoids reverse-DNS lookups in `address_string()`, and handles `SIGTERM`.
 - **Security (`e2e/server.js`):** blocks path traversal outside configured roots (`403`), handles malformed percent-encoding (`400`) and invalid `Range` headers (`416`), and scopes static file `Access-Control-Allow-Origin` to `127.0.0.1`.
 - **Security (`.github/workflows/`):** pins all GitHub Actions to full 40-character commit SHAs and runs `node tools/check-publish.js --strict` in both `ci.yml` and `pages.yml`.
 - **Performance (`Button`, `Subs`, `Logic.parseAss`):** animates the countdown progress bar via GPU-composited `transform: scaleX` (with `-webkit-` prefixes) instead of `50 ms` `style.width` polling; limits subtitle downloads and `parseAss`/`parseSrtVtt` to 2 MB / 15,000 cues without full-file `.split('\n')` allocations.
@@ -32,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Stats` & `seekTo`: prevents double-counting statistics after failed auto-seek retries fall back to the manual button, and uses `video.seekable` for `seekTo(-1)` when `video.duration` is `NaN`.
 - `sharedFfp` (`window.__lampa_ffp__`): includes `auth` in cache keys and clears cached promises on global `Controller.clearMemory()`.
 - Unified `Logic.isSeriesCard` across `Controller._extractMeta` and `Menu.seriesItems`, and updated `SECURITY.md`, `docs/introdb-proxy*.md` and `README*.md` for `v1.2.x`.
+
+### Tested
+
+- Automated unit tests: **160/160** passed on Node.js 18, 22 and 24 (`t_core`: 49, `t_runtime`: 76, `t_i18n`: 16, `t_compat`: 4, `t_proxy`: 15) + ES5 compatibility check + strict publish privacy scan (`npm run check -- --strict`).
+- Automated end-to-end tests: all **15/15** Playwright scenarios passed in the Lampa 3.4.4 web build in Chromium in CI.
+- Not tested on a TV yet.
 
 ## [1.2.0] - 2026-12-07
 
@@ -279,7 +289,8 @@ First public release.
   starts at 1.0.0; settings, statistics and cached timestamps of those builds are kept (same storage keys).
 - Self-hosted by IP address: Lampa does not add its cache-busting parameter to such URLs, so add `?v=1.0.0` to the plugin URL.
 
-[Unreleased]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/emoorpheus/lampa-skip-intro/compare/v1.0.0...v1.1.0

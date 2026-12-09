@@ -10,7 +10,7 @@ const { test, run, createEnv, fixture, ROOT } = require('./lib/harness');
 const PY = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 const SCRIPT = path.join(ROOT, 'proxy', 'introdb_proxy.py');
 const IRON = fixture('introdb_ironman.json'), GOT = fixture('introdb_got.json');
-const UA = 'LampaSkipIntro-IntroDB-proxy/1.1';
+const UA = 'LampaSkipIntro-IntroDB-proxy/1.2';
 
 const up = { hits: [], headers: [] };
 const children = [], servers = [];
@@ -70,7 +70,7 @@ const GOT_CTX = { imdb: 'tt0944947', season: 1, episode: 1, movie: false };
 test('/health отвечает; CORS «*» на любом ответе прокси', async () => {
     const r = await get(P + '/health');
     assert.strictEqual(r.status, 200);
-    assert.deepStrictEqual(r.json, { ok: true, service: 'introdb-proxy', version: '1.1' });
+    assert.deepStrictEqual(r.json, { ok: true, service: 'introdb-proxy', version: '1.2' });
     assert.strictEqual(r.headers['access-control-allow-origin'], '*');
 });
 

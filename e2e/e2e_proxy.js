@@ -70,7 +70,7 @@ const getJson = (url) => new Promise((res, rej) => http.get(url, (r) => { let b 
         console.log('подставной IntroDB:\n' + log.join('\n'));
         check('в IntroDB ушло по одному запросу на фильм и на серию (вторая форма — из кэша прокси), с User-Agent прокси', () => {
             assert.deepStrictEqual(log.map((l) => l.split(' ').slice(0, 2).join(' ')), ['GET /__introdb/segments?imdb_id=tt0371746&is_movie=true', 'GET /__introdb/segments?imdb_id=tt0944947&season=1&episode=1']);
-            assert.ok(log.every((l) => / LampaSkipIntro-IntroDB-proxy\/1\.1$/.test(l)), log.join(' | '));
+            assert.ok(log.every((l) => / LampaSkipIntro-IntroDB-proxy\/1\.2$/.test(l)), log.join(' | '));
         });
     }
     check('ошибок JavaScript на странице нет', () => assert.deepStrictEqual(env.logs.filter((l) => l.startsWith('PAGEERROR')), []));

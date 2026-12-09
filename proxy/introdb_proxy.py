@@ -34,7 +34,7 @@ from urllib.error import HTTPError
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = '1.1'
+VERSION = '1.2'
 ALLOWED_HOST = 'api.introdb.app'
 ALLOWED_PATH = '/segments'
 # Куда на самом деле идёт запрос. Менять нужно только для тестов (подставной сервер); проверка адреса от этого не зависит.
