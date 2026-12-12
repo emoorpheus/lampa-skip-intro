@@ -26,11 +26,21 @@ IntroDB отвечает браузерам только для своего с�
 | `<YOUR_SERVER_IP>` | адрес в домашней сети сервера, на котором работает прокси |
 | `8790` | порт по умолчанию; подойдёт любой свободный (поменяйте `--port` в unit-файле и в настройке плагина) |
 
+Параметры `introdb_proxy.py`:
+
+| Параметр | По умолчанию | Что делает |
+|---|---|---|
+| `--host` | `0.0.0.0` | Адрес, который слушает прокси (по умолчанию вся локальная сеть) |
+| `--port` | `8790` | Порт |
+| `--rate` | `30` | Не больше запросов к IntroDB в минуту |
+| `--quiet` | выкл. | Не вести журнал запросов |
+| `INTRODB_PROXY_UPSTREAM` (переменная окружения) | `https://api.introdb.app` | Базовый адрес upstream. Только для тестов с подставным сервером; проверка разрешённого хоста от него не зависит |
+
 ## Установка через systemd
 
 ```sh
 python3 --version     # нужен 3.7+ (http.server.ThreadingHTTPServer)
-VERSION=v1.2.0
+VERSION=v1.2.1
 curl -fsSLO "https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@$VERSION/proxy/introdb_proxy.py"
 curl -fsSLO "https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@$VERSION/proxy/introdb-proxy.service"
 sudo install -d -m 755 /opt/introdb-proxy

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/emoorpheus/lampa-skip-intro/releases/latest"><img src="https://img.shields.io/badge/%D1%80%D0%B5%D0%BB%D0%B8%D0%B7-v1.2.0-6366F1.svg?style=flat-square" alt="Последний релиз" /></a>
+  <a href="https://github.com/emoorpheus/lampa-skip-intro/releases/latest"><img src="https://img.shields.io/github/v/release/emoorpheus/lampa-skip-intro?style=flat-square&color=6366F1" alt="Последний релиз" /></a>
   <a href="https://github.com/emoorpheus/lampa-skip-intro/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/emoorpheus/lampa-skip-intro/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
   <img src="https://img.shields.io/badge/Lampa-webOS%20%7C%20Android%20TV%20%7C%20Tizen-brightgreen.svg?style=flat-square" alt="Поддерживаемые платформы" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-blue.svg?style=flat-square" alt="Лицензия" /></a>
@@ -19,10 +19,9 @@
 
 ---
 
-> **Версия 1.2.0** — усиление безопасности (строгая проверка origin в `Torr.auth`, запрет редиректов в прокси IntroDB, маскирование
-> IPv6), исправления надёжности (автосброс `BackGuard`, лимит кэша `ffprobe`, сброс журнала при выходе, поддержка 9–10-значных
-> IMDb ID), отдельный переключатель **«Пропускать рекламу (ad)»** и прокси IntroDB 1.1 (монотонные таймеры, LRU-кэш, дедупликация
-> одновременных запросов). Автор проверил плагин на **телевизоре LG OLED (webOS 25)** и **приставке Android TV (Tanix TX9)** до
+> **Версия 1.2.1** — усиление безопасности и защиты личных данных (маскирование учётных данных в диагностических логах, более
+> строгие прокси IntroDB и E2E-сервер), исправления надёжности и производительности, **прокси IntroDB 1.2** и E2E-тесты в CI.
+> В 1.2.0 добавлены строгая проверка origin в `Torr.auth`, переключатель **«Пропускать рекламу (ad)»** и прокси IntroDB 1.1. Автор проверил плагин на **телевизоре LG OLED (webOS 25)** и **приставке Android TV (Tanix TX9)** до
 > версии 1.1.1 — см. [Проверенные устройства](#проверенные-устройства). На настоящем Samsung Tizen пока не проверялось.
 
 ---
@@ -167,11 +166,11 @@ flowchart LR
    По этому адресу всегда последний **стабильный** выпуск. Чтобы закрепить точную версию, используйте jsDelivr:
 
    ```text
-   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.0/dist/autoskip.js
+   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.1/dist/autoskip.js
    ```
 
 3. Перезапустите Lampa (полностью закройте приложение и откройте снова).
-4. Откройте **Настройки → Пропуск заставок → Диагностика**: строка **«Версия плагина: Skip Intro 1.2.0»** подтверждает, что загружен новый файл.
+4. Откройте **Настройки → Пропуск заставок → Диагностика**: строка **«Версия плагина: Skip Intro 1.2.1»** подтверждает, что загружен новый файл.
    Нажмите **«Проверить сейчас»** — будет видно, какие источники доступны из вашей сети.
 5. Включите серию с известными таймкодами (например, «Игра престолов» S01E01). Когда начнётся заставка,
    появится **«Пропустить заставку»** — нажмите **OK**.
@@ -185,7 +184,7 @@ flowchart LR
 Укажите версию в адресе и меняйте её при каждом обновлении:
 
 ```text
-http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.0
+http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.1
 ```
 
 > Не используйте ссылки `raw.githubusercontent.com`: GitHub отдаёт их как `text/plain` с `X-Content-Type-Options: nosniff`,
