@@ -16,7 +16,7 @@
     "e2e": "node e2e/run_all.js"
   },
   "devDependencies": {
-    "playwright": "1.63.0"
+    "playwright": "1.65.2"
   },
   "engines": {
     "node": ">=18"
