@@ -19,11 +19,11 @@
 
 ---
 
-> **Version 1.2.1** — security and privacy hardening (credentials masked in diagnostic logs, stricter IntroDB proxy and E2E server),
-> playback reliability and performance fixes, **IntroDB proxy 1.2**, and end-to-end tests in CI. 1.2.0 added the `Torr.auth` strict
-> origin check, a separate **Skip ads** switch and IntroDB proxy 1.1. Tested by the maintainer on an **LG OLED TV
-> (webOS 25)** and an **Android TV box (Tanix TX9)** through 1.1.1 — see [Tested devices](#tested-devices). Samsung Tizen has not been
-> tested on a real device yet.
+> **Version 1.2.2** — prevents premature intro and credits skips with cross-database consensus and conflict downgrade,
+> stricter IntroHater/Aniskip plausibility filtering, exact Aniskip priority over ad-free balancer templates, file-length
+> drift detection, and playback edge-case fixes. 1.2.1 added security and privacy hardening, **IntroDB proxy 1.2**, and
+> E2E tests in CI. Tested by the maintainer on an **LG OLED TV (webOS 25)** and an **Android TV box (Tanix TX9)** through
+> 1.1.1 — see [Tested devices](#tested-devices). Samsung Tizen has not been tested on a real device yet.
 
 ---
 
@@ -168,11 +168,11 @@ Reports from other devices are welcome, especially Samsung Tizen and older webOS
    This address always serves the latest **stable** release. To pin an exact version, use jsDelivr:
 
    ```text
-   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.1/dist/autoskip.js
+   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.2/dist/autoskip.js
    ```
 
 3. Restart Lampa (close the app completely and open it again).
-4. Open **Settings → Skip Intro → Diagnostics**: **Plugin version** shows **Skip Intro 1.2.1** when the new file is loaded.
+4. Open **Settings → Skip Intro → Diagnostics**: **Plugin version** shows **Skip Intro 1.2.2** when the new file is loaded.
    Press **Check now** to see which sources are reachable from your network.
 5. Play an episode that has known timestamps (for example *Game of Thrones* S01E01). When the intro starts,
    **Skip intro** appears — press **OK**.
@@ -186,7 +186,7 @@ Lampa adds its cache-busting `reset` parameter only to URLs **without** an IPv4 
 Put the version into the URL and change it with every update:
 
 ```text
-http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.1
+http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.2
 ```
 
 > Do not use `raw.githubusercontent.com` links: GitHub serves them as `text/plain` with `X-Content-Type-Options: nosniff`,

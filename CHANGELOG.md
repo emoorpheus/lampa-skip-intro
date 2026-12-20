@@ -6,6 +6,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-20
+
+Fixes premature intro and credits skipping caused by cross-database numbering conflicts, unverified IntroHater blanket fallbacks, implausible Aniskip segments, ad-free balancer templates overriding exact anime timestamps, and unflagged file-length drift.
+
+### Added
+
+- Diagnostic reason strings `desc_conflict` (`databases disagree` / `базы расходятся`) and `desc_length_diff` (`different file length` / `другая длина файла`) in `src/05_i18n.js`, shown in the player skip menu and logged when a segment is downgraded from auto-skip.
+- Pre-merge segment plausibility filtering (`Logic.filterPlausibleRecords`) and cross-database agreement clustering (`_segmentsAgree`) in `src/20_logic.js`.
+
+### Changed
+
+- **Cross-database consensus and conflict downgrade (`Logic.combine`, `Logic.trustOk`).** When solid community databases (TheIntroDB, IntroDB, IntroHater) disagree on a segment's timing (for example due to TVDB vs IMDb/TMDB split-episode numbering offsets), segments are clustered by start/IoU agreement (`AGREE_START = 12 s`, `AGREE_IOU = 0.5`), IntroDB mirrors exposed through IntroHater are not double-counted, and unresolved conflicts set `conflict: true` so auto-skip downgrades to manual button-only under `low`/`mid`/`high` confidence.
+- **Anime and ad-free balancer priority (`Logic.combine`).** Exact duration-matched `Aniskip` timestamps now take priority over unverified ad-free online balancer (`video`) templates when both exist for an anime episode; balancer `video` segments that contradict 2+ agreeing solid databases are flagged as conflicting instead of auto-skipping blindly.
+- **Database settle wait (`Controller._decide`).** Auto-skip and countdown now wait up to `DB_SETTLE_WAIT` (`2.5 s`) for in-flight primary database requests before acting on an unverified or single-source `video`/DB segment (skipping the wait for ads and for `video` sources that carry embedded ads).
+
+### Fixed
+
+- **Premature skips from IntroHater blanket fallbacks (`Logic.parseIntroHater`).** Entries marked `seriesSkip: true` are show-wide approximations (often starting at `0:00`) rather than episode-verified timestamps; they are now ignored instead of being treated as `verified: true`.
+- **Implausible Aniskip segments and over-merged `op`/`ed` ranges (`Logic.plausible`, `Logic.combineAniskip`).** Credits (`ed`) placed in the first half of an episode, segments whose reference duration ratio falls outside `0.5..1.6`, and `op`+`mixed-op` / `ed`+`mixed-ed` merges exceeding `120 s` are now filtered or kept unmerged before `combine()`.
+- **Unflagged file-length drift (`Logic.applyShift`).** Database `intro`/`recap` segments whose reference duration differs from the playing file by more than `20 s` (`15 s` for approximate entries) are flagged with `refDiff: true` and downgraded to manual button-only unless a manual shift is set.
+- **Active countdown cancellation (`Controller.recompute`).** Late-arriving database results that move a segment away from `currentTime` or mark it conflicting/untrusted now cancel an already visible countdown or skip button immediately.
+- **Edge-case playback bugs:** movies carrying `season: 0, episode: 0` are recognized as movies (`Logic.isSeriesCard`, `Controller._seasonEpisode`); stale `timeupdate` events (`> 60 s` within `500 ms` before `loadeddata`) on episode switches are ignored; webOS `_waitDur` grants 2 extra ticks after `loadeddata` for `video.duration` population; `Logic.gapIntro` tracks running `maxEnd` across overlapping subtitle cues; `Warn.show()` verifies DOM containment before reusing its element; `AudioDet._sample()` stops on seek jumps.
+
+### Tested
+
+- Automated unit tests: **174/174** passed locally (`t_core`: 57, `t_runtime`: 82, `t_i18n`: 16, `t_compat`: 4, `t_proxy`: 15) + `node e2e/e2e_segments.js` (96,974 + 87,847 segment checks) + ES5 compatibility check + strict publish privacy scan (`npm run check -- --strict`).
+- Playwright browser E2E scenarios run in GitHub Actions CI on push to `main`.
+- Not tested on a TV yet.
+
 ## [1.2.1] - 2026-12-09
 
 Deep security, privacy, TV playback reliability and performance fixes from a multi-disciplinary engineering audit, **IntroDB proxy 1.2**, and automated E2E testing in CI.
