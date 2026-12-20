@@ -1404,4 +1404,138 @@ test('прогресс отсчёта через GPU transform scaleX, коне�
     assert.strictEqual(bare.T.clock.count(), 0, 'поллинг ожидания Lampa завершился по лимиту попыток');
 });
 
+test('Офис S6E21: расхождение TheIntroDB (96–116) против IntroDB+IntroHater (129–148) — нет автопропуска и отсчёта, «базы расходятся»', async () => {
+    const env = gotEnv({
+        android: true,
+        settings: { skip_intro_auto: 'true', skip_intro_confidence: 'high' },
+        tidb: { S1E1: { group_duration_ms: 1336000, intro: [ms(96.146, 115.972, { confidence: 0.85, submission_count: 14 })] } },
+        introdb: { 'tt0944947:S1E1': { intro: { start_sec: 129, end_sec: 148, confidence: 1, submission_count: 1 }, recap: null, outro: null, post_credits: null } },
+        introhater: { 'tt0944947:1:1': [{ start: 129, end: 148, label: 'Intro', votes: 1, verified: true, seriesSkip: false }] }
+    });
+    env.S.Smart.rememberSkip('1399', 'intro');
+    await startGot(env, 0, { duration: 1326 });
+    await env.playTo(96, 100);
+    assert.deepStrictEqual(J(env.log.seeks), [], 'на сдвинутом 1:36 не пропускаем');
+    assert.strictEqual(env.button(), null);
+    await env.playTo(129, 129.5);
+    assert.deepStrictEqual(J(env.log.seeks), [], 'при конфликте нет автопропуска');
+    assert.ok(env.button() && !env.button().countdown, 'только ручная кнопка без отсчёта');
+    assert.match(env.S.Controller.describe(), /базы расходятся/);
+    env.setStorage('language', 'en');
+    assert.match(env.S.Controller.describe(), /databases disagree/);
+});
+
+test('Наруто: шаблон Kodik (video 0–90, 1266–1440 без рекламы) уступает точному Aniskip (6–96, 1312–1360)', async () => {
+    const env = setup({ settings: { skip_intro_auto: 'true' } });
+    tidb(env, {});
+    env.on('arm.haglund.dev', { status: 200, body: [{ myanimelist: 40028, media: 'TV', 'themoviedb-season': 4 }] }, { cors: '*' });
+    env.on('api.aniskip.com/v2/skip-times/40028/1?', (req) => {
+        const len = +new URL(req.url).searchParams.get('episodeLength');
+        return { status: 200, delay: len > 0 ? 150 : 100, body: { found: true, results: [
+            { interval: { startTime: 6, endTime: 96 }, skipType: 'op', skipId: 'op1', episodeLength: 1361 },
+            { interval: { startTime: 1312, endTime: 1360 }, skipType: 'ed', skipId: 'ed1', episodeLength: 1361 }
+        ] } };
+    }, { cors: '*' });
+    const segs = { segments: { skip: [{ start: 0, end: 90 }, { start: 1266, end: 1440 }], ad: [] } };
+    play(env, [{ title: 'Ep 1', season: 4, episode: 1, url: 'https://cdn.example/a.mp4' }], 0, { card: AOT, data: segs });
+    await env.advance(300);
+    env.T.loaded(1361);
+    await env.playTo(0.5, 1.0);
+    assert.deepStrictEqual(J(env.log.seeks), [], 'пока ждём Aniskip, шаблон video не перематывает на 0:00');
+    await env.advance(3000);
+    assert.deepStrictEqual(J(env.S.Controller._segments).map((s) => [s.type, s.src, s.start, s.end]), [
+        ['intro', 'aniskip', 6, 96],
+        ['credits', 'aniskip', 1312, 1360]
+    ]);
+    await env.playTo(6, 6.25);
+    assert.deepStrictEqual(J(env.log.seeks), [96]);
+});
+
+test('ожидание баз до автопропуска и отмена активного отсчёта при recompute()', async () => {
+    // 1) Быстрый кэшированный IntroDB (0–30) ждёт медленный TheIntroDB (90–120) и не перематывает сразу на t=0.5
+    const env = gotEnv({
+        android: true,
+        settings: { skip_intro_auto: 'true' },
+        tidb: { S1E1: () => ({ status: 200, delay: 400, body: { group_duration_ms: 3700000, intro: [ms(90, 120, { confidence: 0.9, submission_count: 5 })] } }) },
+        introdb: { 'tt0944947:S1E1': { intro: { start_sec: 0, end_sec: 30, confidence: 1, submission_count: 2 }, recap: null, outro: null, post_credits: null } }
+    });
+    env.S.Store.putRecord(env.clone({ tmdb: '1399', season: 1, episode: 1, movie: false }), 'introdb', '', env.clone({
+        st: 'ok', s: [{ type: 'intro', start: 0, end: 30, src: 'introdb', conf: 1, n: 2 }]
+    }));
+    play(env, [ep(1), ep(2)], 0);
+    await env.advance(200);
+    env.T.loaded(3700);
+    await env.playTo(0.5, 1.0);
+    assert.deepStrictEqual(J(env.log.seeks), [], 'быстрый кэш ждёт остальные базы');
+    await env.advance(1500);
+    await env.playTo(1.25, 2.0);
+    assert.deepStrictEqual(J(env.log.seeks), [], 'пришёл конфликтующий TheIntroDB — автопропуск не сработал');
+
+    // 2) Активный отсчёт снимается, если recompute() пометил сегмент конфликтным или сдвинул его
+    const env2 = gotEnv({ android: true, settings: { skip_intro_auto: 'false' } });
+    env2.S.Smart.rememberSkip('1399', 'intro');
+    await startGot(env2);
+    await env2.playTo(437, 437.25);
+    assert.ok(env2.button() && env2.button().countdown, 'отсчёт запущен');
+    env2.S.Controller._records.introdb = env2.clone({ st: 'ok', s: [{ type: 'intro', start: 500, end: 590, src: 'introdb', conf: 1, n: 2 }] });
+    env2.S.Controller.recompute();
+    await env2.advance(400);
+    assert.strictEqual(env2.button(), null, 'отсчёт снят после конфликта');
+});
+
+test('фильм с season:0, episode:0 определяется как фильм (skip3_m...), не как s0_e0', async () => {
+    const env = setup({ android: true });
+    tidb(env, { M27205: { credits: [ms(8455, null)] } });
+    introdb(env, { Mtt1375666: { intro: null, recap: null, outro: { start_sec: 8455, end_sec: 8888 }, post_credits: null } });
+    play(env, [{ title: 'Inception', season: 0, episode: 0, url: 'https://cdn.example/inception.mp4' }], 0, { card: INCEPTION, noPlaylist: true });
+    await env.advance(300); env.T.loaded(8880); await env.advance(1500);
+    assert.strictEqual(env.S.Controller._ctx.movie, true);
+    assert.strictEqual(env.S.Controller._ctx.key, 'skip3_m27205');
+    assert.strictEqual(env.requests('api.introdb.app/segments?imdb_id=tt1375666&is_movie=true').length, 1);
+    assert.match(env.requests('api.theintrodb.org')[0].url, /tmdb_id=27205&details=true/);
+});
+
+test('устаревший timeupdate от прошлой серии до loadeddata игнорируется', async () => {
+    const env = gotEnv({ settings: { skip_intro_auto: 'true' }, tidb: { S1E1: { group_duration_ms: 1326000, credits: [ms(1280, null, { confidence: 0.9, submission_count: 5 })] } } });
+    const segs = { segments: { skip: [{ start: 1280, end: 1326 }], ad: [] } };
+    play(env, [ep(1), ep(2)], 0, { data: segs });
+    await env.advance(100);
+    env.T.tick(1320, 1326); // хвост прошлой серии до loadeddata
+    await env.advance(50);
+    assert.deepStrictEqual(J(env.log.events), [], 'переход на следующую серию не сработал по устаревшему тику');
+});
+
+test('Warn.show пересоздаёт оторванный DOM-элемент; AudioDet останавливается при перемотке', async () => {
+    const env = gotEnv();
+    await startGot(env);
+    env.S.Warn.show('Тест');
+    const el1 = env.W.document.querySelector('.skip-intro-warn');
+    assert.ok(el1);
+    el1.parentNode.removeChild(el1); // имитация пересоздания .player
+    env.S.Warn.show('Тест 2');
+    const el2 = env.W.document.querySelector('.skip-intro-warn');
+    assert.ok(el2 && el2 !== el1, 'элемент Warn пересоздан в живом DOM');
+
+    const env2 = setup();
+    env2.W.AudioContext = function () {
+        this.state = 'running';
+        this.destination = {};
+        this.resume = () => Promise.resolve();
+        this.close = () => Promise.resolve();
+        this.createMediaElementSource = () => ({ connect: () => {}, disconnect: () => {} });
+        this.createAnalyser = () => ({ fftSize: 2048, frequencyBinCount: 8, connect: () => {}, disconnect: () => {},
+            getByteFrequencyData: (a) => { for (let i = 0; i < a.length; i++) a[i] = 50; } });
+    };
+    const v = env2.T.setVideo({ duration: 1420, currentTime: 1 });
+    Object.setPrototypeOf(env2.W.HTMLMediaElement.prototype, env2.T.El.prototype);
+    Object.setPrototypeOf(v, env2.W.HTMLMediaElement.prototype);
+    let result = 'pending';
+    const p = env2.S.AudioDet.detect(v, () => true).then((r) => { result = r; });
+    await env2.advance(600);
+    v.currentTime = 200; // резкая перемотка
+    await env2.advance(600);
+    await p;
+    assert.strictEqual(result, null, 'AudioDet остановился при скачке позиции');
+});
+
 run('autoskip ' + PKG.version + ' — сценарии в плеере');

@@ -205,6 +205,10 @@
                     try {
                         var t = video.currentTime;
                         if (t - startTime > DETECT_WINDOW || t > DETECT_WINDOW + 60) return self._stopSampling(self._analyzeEnergy(samples));
+                        if (samples.length) {
+                            var prev = samples[samples.length - 1].time;
+                            if (t < prev - 2 || t - prev > 5) return self._stopSampling(null);
+                        }
                         if (video.paused) return;
                         self._analyser.getByteFrequencyData(data);
                         var sum = 0;

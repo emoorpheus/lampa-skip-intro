@@ -7,6 +7,8 @@
     var MIN_EPISODE = 60;           // с: короче — не серия
     var YOUTUBE_RE = /(?:youtube\.com|youtu\.be)\//i;
     var READY_WAIT = 5e3;           // мс: сколько автопропуск ждёт, пока у видео появятся данные (readyState >= 2)
+    var DB_SETTLE_WAIT = 2500;      // мс: сколько автопропуск ждёт ответы остальных баз (и Aniskip для аниме)
+    var STALE_TIME_MS = 500;        // мс: игнорировать устаревший timeupdate (> 60 с) от прошлой серии до loadeddata
     var SEEK_TRIES = 3;             // попыток своей перемотки, если позиция не сдвинулась
     var SEEK_CHECK = 8e3;           // мс после последней перемотки: дольше её не проверяем
 
@@ -97,6 +99,9 @@
             this._post = null;
             this._duration = 0;
             this._dataLoaded = false;
+            this._startAt = now();
+            this._loadAt = 0;
+            this._waitDbLogged = {};
             this._durPromise = null;
             this._mode = 'default';
             this._idle = '';
@@ -154,6 +159,9 @@
                     if (e === null) e = toInt(m[2]);
                 }
             }
+            if (s !== null && s < 0) s = null;
+            if (e !== null && e <= 0) e = null;
+            if (s === 0 && e === null) s = null;
             return { season: s, episode: e };
         },
 
@@ -313,9 +321,12 @@
                 if (rec) records[id] = { st: rec.st, s: rec.s || [], x: rec.x || {} };
             });
             records = Logic.withoutFirstRecap(records, ctx).records;
-            var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, Settings.confidence());
+            if (guessDur > 0) records = Logic.filterPlausibleRecords(records, guessDur).records;
+            var level = Settings.confidence();
+            var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, level);
             var segs = c.segments.filter(function (s) { return !Logic.isHeuristic(s); });
             segs = Logic.applyShift(segs, guessDur || 0, Series.get(ctx.tmdb).shift, !!(guessDur && Settings.autoShift()));
+            if (level !== 'off') segs = segs.filter(function (s) { return !s.conflict && !s.refDiff; });
             return guessDur > 0 ? segs.filter(function (s) { return Logic.plausible(s, guessDur); }) : segs;
         },
 
@@ -355,10 +366,10 @@
 
         _waitDur: function (isCurrent) {
             if (this._durPromise) return this._durPromise;
-            var self = this;
+            var self = this, loadedTicks = 0;
             this._durPromise = delay(500).then(function () {
                 if (!isCurrent()) return 0;
-                return Net.waitDuration(isCurrent, DURATION_WAIT, function () { return self._dataLoaded; });
+                return Net.waitDuration(isCurrent, DURATION_WAIT, function () { return self._dataLoaded && ++loadedTicks > 2; });
             }).then(function (d) {
                 if (d && isCurrent()) self._lastDuration = d;     // для кэша на 'create' следующего запуска
                 return d;
@@ -372,6 +383,8 @@
             this._records = {};
             this._loadDone = false;
             this._detect = '';
+            this._loadAt = now();
+            this._waitDbLogged = {};
             this._durPromise = null;
             // imdb_id нужен только IntroDB/IntroHater: остальные источники стартуют сразу, не дожидаясь TMDB
             var imdbP = this._ensureImdb(ctx).then(function (id) {
@@ -473,11 +486,12 @@
                 records.video = { st: 'ok', s: Logic.fromSource(this._source, dur) };
             }
             var first = Logic.withoutFirstRecap(records, ctx);
+            var dropLogged = this._dropLogged || (this._dropLogged = {});
             if (first.dropped.length) {
-                var seen = this._dropLogged || (this._dropLogged = {}), fresh = first.dropped.filter(function (d) {
+                var fresh = first.dropped.filter(function (d) {
                     var sig = 'first|' + d.src + '|' + d.start + '-' + d.end;
-                    if (seen[sig]) return false;
-                    seen[sig] = true;
+                    if (dropLogged[sig]) return false;
+                    dropLogged[sig] = true;
                     return true;
                 });
                 records = first.records;
@@ -485,10 +499,22 @@
                     return d.src + ' ' + fmtTime(d.start) + '\u2013' + fmtTime(d.end);
                 }).join(', '));
             }
+            if (dur > 0) {
+                var fp = Logic.filterPlausibleRecords(records, dur);
+                if (fp.dropped.length) {
+                    records = fp.records;
+                    fp.dropped.forEach(function (d) {
+                        var sig = 'pre|' + d.type + d.start + '-' + d.end + d.src;
+                        if (!dropLogged[sig]) {
+                            log('Dropped implausible', d.type, d.start + '-' + d.end, '(' + d.src + (d.ref ? ', ref ' + Math.round(d.ref) : '') + ') for length', Math.round(dur));
+                            dropLogged[sig] = true;
+                        }
+                    });
+                }
+            }
             var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, Settings.confidence());
             var segs = Logic.applyShift(c.segments, dur, s.shift, Settings.autoShift());
             if (dur) {
-                var dropLogged = this._dropLogged || (this._dropLogged = {});
                 segs = AniskipCore.applyOffsets(segs, dur).filter(function (seg) {
                     if (Logic.plausible(seg, dur)) return true;
                     var sig = seg.type + seg.start + '-' + seg.end + seg.src;
@@ -497,6 +523,23 @@
                     return false;
                 });
             }
+            segs.forEach(function (seg) {
+                if (seg.conflict && seg.dissent) {
+                    var csig = 'conf|' + seg.type + '|' + seg.src + '|' + seg.start + '|' + seg.dissent.src + '|' + seg.dissent.start;
+                    if (!dropLogged[csig]) {
+                        log('Conflict on', seg.type + ':', seg.src, fmtTime(seg.start) + '\u2013' + fmtTime(seg.end),
+                            'vs', seg.dissent.src, fmtTime(seg.dissent.start) + '\u2013' + fmtTime(seg.dissent.end), '\u2014 button only');
+                        dropLogged[csig] = true;
+                    }
+                }
+                if (seg.refDiff) {
+                    var rsig = 'ref|' + seg.type + '|' + seg.src + '|' + seg.refDiff;
+                    if (!dropLogged[rsig]) {
+                        log('Length mismatch on', seg.type, '(' + seg.src + ', ref diff ' + (seg.refDiff > 0 ? '+' : '') + seg.refDiff + ' s) \u2014 button only');
+                        dropLogged[rsig] = true;
+                    }
+                }
+            });
             segs = segs.map(function (seg) {
                 var x = copyObject(seg);
                 counts[x.type] = (counts[x.type] || 0) + 1;
@@ -505,7 +548,8 @@
             });
             // для отчёта: итоговый список (одна запись на изменение)
             var segLog = segs.map(function (x) {
-                return x.type + ' ' + fmtTime(x.start) + '\u2013' + (x.toEnd && !dur ? 'end' : fmtTime(x.end)) + ' ' + x.src + (x.approx ? '~' : '');
+                return x.type + ' ' + fmtTime(x.start) + '\u2013' + (x.toEnd && !dur ? 'end' : fmtTime(x.end)) + ' ' + x.src +
+                    (x.conflict ? '!' : '') + ((x.approx || x.refDiff) ? '~' : '');
             }).join(', ') || 'none';
             if (segLog !== this._segLog && (this._segLog || segLog !== 'none')) {
                 this._segLog = segLog;
@@ -526,8 +570,12 @@
             this._segments = segs;
             if (this._active) {
                 var still = this._byKey(this._active.k);
-                if (!still) this._hideButton();
-                else this._active = still;
+                var curT = videoTime();
+                if (!still || curT < still.start || curT >= still.end || (Button.isCountdown() && !Logic.trustOk(still, Settings.confidence()))) {
+                    this._hideButton();
+                } else {
+                    this._active = still;
+                }
             }
             this._drawMarks(true);
         },
@@ -637,6 +685,7 @@
                 return;
             }
             var time = e && typeof e.current === 'number' && isFinite(e.current) ? e.current : videoTime();
+            if (!this._dataLoaded && !this._resumed && time > 60 && now() - this._startAt < STALE_TIME_MS) return;
             this._checkSeek(time);
             var segs = this._enabled();
             if (!segs.length) {
@@ -689,17 +738,43 @@
             return this._mode === 'auto' || Settings.isAutoSkip();
         },
 
+        _sourceHasAd: function () {
+            return !!(this._source && Array.isArray(this._source.ad) && this._source.ad.length);
+        },
+
+        // Ждём ответы остальных баз (до DB_SETTLE_WAIT) перед автопропуском, чтобы быстрый кэш или шаблонный
+        // источник видео на аниме не перемотал серию до прихода конфликтующей или более точной базы
+        _waitingDbs: function (seg) {
+            if (!seg || this._loadDone || !this._loadAt || now() - this._loadAt >= DB_SETTLE_WAIT) return false;
+            if (seg.src === 'user' || seg.src === 'chapters' || seg.type === 'ad') return false;
+            var wait = false;
+            if (seg.src === 'video') {
+                if (this._ctx && this._ctx.anime === true && !this._sourceHasAd() && contains(this._ids, 'aniskip') && !this._records.aniskip) {
+                    wait = true;
+                }
+            } else {
+                wait = !this._dbSettled();
+            }
+            if (wait && !this._waitDbLogged[seg.k]) {
+                this._waitDbLogged[seg.k] = true;
+                log('Waiting for databases to settle before auto-skip of', seg.type, '(' + seg.src + ')');
+            }
+            return wait;
+        },
+
         _decide: function (seg, dur) {
             this._active = seg;
             if (this._wouldAuto(seg)) {
-                if (this._notReady(seg)) { this._active = null; return; }
+                if (this._waitingDbs(seg) || this._notReady(seg)) { this._active = null; return; }
                 return this._doSkip(seg, true);
             }
             var introLike = seg.type === 'intro' || seg.type === 'recap';
             var smart = this._mode !== 'button' && !Logic.isHeuristic(seg) && !(this._resumed && introLike) &&
                 Logic.trustOk(seg, Settings.confidence()) && Smart.hasSkipped(this._ctx.tmdb, seg.type);
-            if (smart) this._showCountdown(seg, dur);
-            else this._showButton(seg, dur);
+            if (smart) {
+                if (this._waitingDbs(seg)) { this._active = null; return; }
+                this._showCountdown(seg, dur);
+            } else this._showButton(seg, dur);
         },
 
         _nextLabel: function (seg, dur) {
@@ -981,7 +1056,9 @@
             this._segments.forEach(function (s) {
                 var to = s.end >= Logic.END_SENTINEL ? tr('desc_end') : fmtTime(s.end);
                 var extra = (s.approx ? ', \u2248' : '') + (s.shift ? ', ' + tr('desc_shift', { v: Menu._shiftText(s.shift) }) : '') +
-                    (s.by ? ', ' + tr('desc_confirmed', { src: sourceName(s.by.src) }) : '');
+                    (s.by ? ', ' + tr('desc_confirmed', { src: sourceName(s.by.src) }) : '') +
+                    (s.conflict ? ', ' + tr('desc_conflict') : '') +
+                    (s.refDiff ? ', ' + tr('desc_length_diff') : '');
                 parts.push(typeName(s.type) + ' ' + fmtTime(s.start) + '\u2013' + to + ' (' + sourceName(s.src) + extra + ')');
             });
             if (!parts.length) parts.push(tr(this._loadDone ? 'desc_none' : 'desc_loading'));

@@ -805,4 +805,191 @@ test('check-publish.js: ловит реальные глобальные и ULA 
     assert.strictEqual(bad.length, 2, 'найдены обе утечки IPv6: ' + JSON.stringify(bad));
 });
 
+// ---------- Аудит преждевременных пропусков (Офис, Наруто) и граничных случаев ----------
+test('IntroHater: seriesSkip:true отбрасывается даже при verified:true; source:introdb пишется в x.mirror', () => {
+    const { L, P } = core();
+    const r = L.parseIntroHater(200, P([
+        { start: 0, end: 94, label: 'Intro', votes: 1, verified: true, seriesSkip: true, reportCount: 0 }
+    ]));
+    assert.strictEqual(r.st, 'empty');
+    eq(r.s, []);
+    const r2 = L.parseIntroHater(200, P([
+        { start: 0, end: 94, label: 'Intro', votes: 1, verified: true, seriesSkip: true },
+        { start: 129, end: 148, label: 'Intro', votes: 1, verified: true, seriesSkip: false, source: 'introdb' }
+    ]));
+    assert.strictEqual(r2.st, 'ok');
+    eq(r2.s, [{ type: 'intro', start: 129, end: 148, src: 'introhater', n: 1, verified: true }]);
+    eq(r2.x, { mirror: { intro: 'introdb' } });
+});
+
+test('plausible и filterPlausibleRecords: положение credits/preview, экстремальное расхождение ref и выбор запасной базы', () => {
+    const { L, P } = core();
+    // Наруто эп. 85: ed 7.5–97.5 на 1418 с
+    assert.strictEqual(L.plausible({ type: 'credits', start: 7.5, end: 97.5, src: 'aniskip', ref: 1418 }, 1418), false);
+    // Наруто Шиппуден эп. 1: ed 509–599 на 1388 с
+    assert.strictEqual(L.plausible({ type: 'credits', start: 509, end: 599, src: 'aniskip', ref: 1388 }, 1388), false);
+    // toEnd титры раньше половины файла
+    assert.strictEqual(L.plausible({ type: 'credits', start: 500, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb' }, 1400), false);
+    assert.strictEqual(L.plausible({ type: 'credits', start: 800, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb' }, 1400), true);
+    // Экстремальное расхождение эталонной длины ref (Shippuden эп. 2 ref 131 на 1388, Office S5E1 ref 2521 на 1311)
+    assert.strictEqual(L.plausible({ type: 'credits', start: 40, end: 130, src: 'aniskip', ref: 131 }, 1388), false);
+    assert.strictEqual(L.plausible({ type: 'intro', start: 0, end: 21, src: 'theintrodb', ref: 2521 }, 1311), false);
+    // Ручная отметка не проверяется
+    assert.strictEqual(L.plausible({ type: 'credits', start: 40, end: 130, src: 'user', ref: 131 }, 1388), true);
+    // filterPlausibleRecords до combine: неправдоподобный ed Aniskip не заслоняет нормальные титры TheIntroDB/IntroDB
+    const records = P({
+        aniskip: { st: 'ok', s: [{ type: 'intro', start: 119.9, end: 210.2, src: 'aniskip', ref: 1386 }, { type: 'credits', start: 40, end: 130, src: 'aniskip', ref: 131 }] },
+        theintrodb: { st: 'ok', s: [{ type: 'credits', start: 1207, end: 1296, src: 'theintrodb', ref: 1388 }] },
+        user: { st: 'ok', s: [{ type: 'preview', start: 100, end: 120, src: 'user' }] }
+    });
+    const fp = L.filterPlausibleRecords(records, 1388);
+    assert.strictEqual(fp.dropped.length, 1);
+    assert.strictEqual(fp.dropped[0].src, 'aniskip');
+    assert.strictEqual(fp.records.user, records.user);
+    const c = L.combine(fp.records, L.ORDER_ANIME, 'low');
+    eq(c.segments.map((s) => [s.type, s.src, s.start]), [['preview', 'user', 100], ['intro', 'aniskip', 119.9], ['credits', 'theintrodb', 1207]]);
+});
+
+test('combineAniskip: проверка _sane и защита от раздувания op + mixed-op свыше 120 с', () => {
+    const { C, L, P } = core();
+    const res = C.mapAniskipTypes(P([
+        { interval: { startTime: 3.311, endTime: 93.311 }, skipType: 'op', skipId: 'op1', episodeLength: 1388.3 },
+        { interval: { startTime: 64.208, endTime: 154.816 }, skipType: 'mixed-op', skipId: 'mop1', episodeLength: 1388.5 },
+        { interval: { startTime: 10, endTime: 12 }, skipType: 'op', skipId: 'tiny', episodeLength: 1388 },
+        { interval: { startTime: 100, endTime: 500 }, skipType: 'op', skipId: 'huge', episodeLength: 1388 },
+        { interval: { startTime: 1377, endTime: 1420.25 }, skipType: 'ed', skipId: 'ed1', episodeLength: 1435 },
+        { interval: { startTime: 1400, endTime: 1430 }, skipType: 'mixed-ed', skipId: 'med1', episodeLength: 1435 }
+    ]));
+    const merged = L.combineAniskip(P(res), P([]));
+    eq(merged.map((s) => [s.type, s.start, s.end]), [['intro', 3.311, 93.311], ['credits', 1377, 1430]]);
+});
+
+test('combine: межбазовый консенсус и конфликты (Офис S6E21, Shippuden S1E1, зеркало IntroHater, согласие S6E20)', () => {
+    const { L, P } = core();
+    // 1) Офис S6E21: TheIntroDB (96.1–116.0) против IntroDB (129–148) + IntroHater (129–148)
+    const office21 = P({
+        theintrodb: { st: 'ok', s: [{ type: 'intro', start: 96.146, end: 115.972, src: 'theintrodb', conf: 0.85, n: 14, ref: 1336 }] },
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'introdb', conf: 1, n: 1 }] },
+        introhater: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'introhater', n: 1, verified: true }] }
+    });
+    const c21 = L.combine(office21, L.ORDER_OTHER, 'high');
+    assert.strictEqual(c21.segments.length, 1);
+    assert.strictEqual(c21.segments[0].start, 129);
+    assert.strictEqual(c21.segments[0].conflict, true);
+    assert.strictEqual(L.trustOk(c21.segments[0], 'low'), false);
+    assert.strictEqual(L.trustOk(c21.segments[0], 'mid'), false);
+    assert.strictEqual(L.trustOk(c21.segments[0], 'high'), false);
+    assert.strictEqual(L.trustOk(c21.segments[0], 'off'), true);
+
+    // 2) Конфликт 1 против 1: приоритетная база остаётся, но conflict:true -> только кнопка
+    const oneVsOne = P({
+        theintrodb: { st: 'ok', s: [{ type: 'intro', start: 96.146, end: 115.972, src: 'theintrodb', conf: 0.85, n: 14 }] },
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'introdb', conf: 1, n: 1 }] }
+    });
+    const c1v1 = L.combine(oneVsOne, L.ORDER_OTHER, 'low');
+    assert.strictEqual(c1v1.segments[0].src, 'theintrodb');
+    assert.strictEqual(c1v1.segments[0].conflict, true);
+    assert.strictEqual(L.trustOk(c1v1.segments[0], 'low'), false);
+    assert.strictEqual(L.trustOk(c1v1.segments[0], 'high'), false);
+
+    // 3) Зеркало IntroDB в IntroHater не удваивает голос
+    const mirrored = P({
+        theintrodb: { st: 'ok', s: [{ type: 'intro', start: 96.146, end: 115.972, src: 'theintrodb', conf: 0.85, n: 14 }] },
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'introdb', conf: 1, n: 1 }] },
+        introhater: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'introhater', n: 1, verified: true }], x: { mirror: { intro: 'introdb' } } }
+    });
+    const cMir = L.combine(mirrored, L.ORDER_OTHER, 'high');
+    assert.strictEqual(cMir.segments[0].src, 'theintrodb', 'при ничьей 1:1 побеждает приоритет');
+    assert.strictEqual(cMir.segments[0].conflict, true);
+
+    // 4) Naruto Shippuden S1E1: TheIntroDB (512–602) + IntroDB (512–602) побеждают Aniskip (3–93)
+    const ship1 = P({
+        aniskip: { st: 'ok', s: [{ type: 'intro', start: 3.3, end: 93.3, src: 'aniskip' }] },
+        theintrodb: { st: 'ok', s: [{ type: 'intro', start: 511.97, end: 602.001, src: 'theintrodb', conf: 0.99, n: 4 }] },
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 511.99, end: 602.01, src: 'introdb', conf: 1, n: 2 }] }
+    });
+    const cSh = L.combine(ship1, L.ORDER_ANIME, 'low');
+    assert.strictEqual(cSh.segments[0].src, 'theintrodb');
+    assert.strictEqual(cSh.segments[0].conflict, true);
+
+    // 5) Согласие (Офис S6E20): без конфликта, доверие high проходит
+    const office20 = P({
+        theintrodb: { st: 'ok', s: [{ type: 'intro', start: 55.156, end: 76.196, src: 'theintrodb', conf: 0.85, n: 18 }] },
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 56, end: 76, src: 'introdb', conf: 1, n: 1 }] },
+        introhater: { st: 'ok', s: [{ type: 'intro', start: 56, end: 76, src: 'introhater', n: 1, verified: true }] }
+    });
+    const c20 = L.combine(office20, L.ORDER_OTHER, 'high');
+    assert.strictEqual(c20.segments[0].src, 'theintrodb');
+    assert.ok(!c20.segments[0].conflict);
+    assert.strictEqual(L.trustOk(c20.segments[0], 'high'), true);
+});
+
+test('combine (аниме + video): точный Aniskip главнее шаблонного video без рекламы; video с конфликтом против 2 баз -> кнопка', () => {
+    const { L, P } = core();
+    const kodik = { st: 'ok', s: [{ type: 'intro', start: 0, end: 90, src: 'video' }, { type: 'credits', start: 1266, end: 1440, src: 'video' }] };
+    const exactAni = { st: 'ok', s: [{ type: 'intro', start: 6, end: 96, src: 'aniskip' }, { type: 'credits', start: 1312, end: 1360, src: 'aniskip' }] };
+    const c1 = L.combine(P({ video: kodik, aniskip: exactAni }), L.ORDER_ANIME, 'low');
+    eq(c1.segments.map((s) => [s.type, s.src, s.start]), [['intro', 'aniskip', 6], ['credits', 'aniskip', 1312]]);
+
+    // Если в video есть ad — video остаётся главным
+    const kodikAd = { st: 'ok', s: [{ type: 'intro', start: 0, end: 90, src: 'video' }, { type: 'ad', start: 600, end: 630, src: 'video' }] };
+    const c2 = L.combine(P({ video: kodikAd, aniskip: exactAni }), L.ORDER_ANIME, 'low');
+    assert.strictEqual(c2.srcByType.intro, 'video');
+
+    // Если Aniskip только approx — video остаётся главным
+    const approxAni = { st: 'ok', s: [{ type: 'intro', start: 6, end: 96, src: 'aniskip', approx: true }] };
+    const c3 = L.combine(P({ video: kodik, aniskip: approxAni }), L.ORDER_ANIME, 'low');
+    assert.strictEqual(c3.srcByType.intro, 'video');
+
+    // video без ad против 2 согласных баз -> video получает conflict:true (только кнопка)
+    const c4 = L.combine(P({
+        video: { st: 'ok', s: [{ type: 'intro', start: 0, end: 90, src: 'video' }] },
+        theintrodb: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'theintrodb', conf: 0.9, n: 5 }] },
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 129, end: 148, src: 'introdb', conf: 1, n: 2 }] }
+    }), L.ORDER_OTHER, 'low');
+    assert.strictEqual(c4.segments[0].src, 'video');
+    assert.strictEqual(c4.segments[0].conflict, true);
+    assert.strictEqual(L.trustOk(c4.segments[0], 'low'), false);
+    assert.strictEqual(L.trustOk(c4.segments[0], 'off'), true);
+});
+
+test('applyShift + trustOk: расхождение длины файла с ref для intro/recap помечает refDiff', () => {
+    const { L, P } = core();
+    const s1 = L.applyShift(P([{ type: 'intro', start: 3, end: 93, src: 'aniskip', ref: 1352 }]), 1396, 0, true)[0];
+    assert.strictEqual(s1.refDiff, 44);
+    assert.strictEqual(L.trustOk(s1, 'low'), false);
+    assert.strictEqual(L.trustOk(s1, 'off'), true);
+    // При ручном сдвиге не помечаем
+    const s1m = L.applyShift(P([{ type: 'intro', start: 3, end: 93, src: 'aniskip', ref: 1352 }]), 1396, 2, true)[0];
+    assert.ok(!s1m.refDiff);
+    // approx:true -> порог 15 с
+    const s2 = L.applyShift(P([{ type: 'intro', start: 3, end: 93, src: 'aniskip', approx: true, ref: 1414 }]), 1395, 0, true)[0];
+    assert.strictEqual(s2.refDiff, -19);
+    assert.strictEqual(L.trustOk(s2, 'low'), false);
+    // Разница <= 20 с -> всё в порядке
+    const s3 = L.applyShift(P([{ type: 'intro', start: 55, end: 76, src: 'theintrodb', conf: 0.85, n: 18, ref: 1336 }]), 1324, 0, true)[0];
+    assert.ok(!s3.refDiff);
+    assert.strictEqual(L.trustOk(s3, 'high'), true);
+});
+
+test('isSeriesCard: фильм с season:0, episode:0 — не сериал; спецвыпуск season:0, episode:1 — сериал', () => {
+    const { L, P } = core();
+    const movie = P({ id: 19995, title: 'Avatar', release_date: '2009-12-18', source: 'tmdb' });
+    assert.strictEqual(L.isSeriesCard(movie, { season: 0, episode: 0 }), false);
+    assert.strictEqual(L.isSeriesCard(movie, { season: 0, episode: 1 }), true);
+});
+
+test('gapIntro: перекрывающиеся реплики/надписи не искажают паузу (отслеживается maxEnd)', () => {
+    const { L } = core();
+    const cues = [
+        { start: 5, end: 8 },
+        { start: 10, end: 150 },   // длинная надпись поверх всего диалога
+        { start: 20, end: 25 },
+        { start: 30, end: 35 },
+        { start: 40, end: 45 },
+        { start: 160, end: 165 }
+    ];
+    assert.strictEqual(L.gapIntro(cues, 360), null);
+});
+
 run('autoskip ' + PKG.version + ' — логика');

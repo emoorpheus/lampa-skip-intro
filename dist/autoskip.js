@@ -290,6 +290,8 @@
         desc_end: { ru: 'конец', en: 'end' },
         desc_shift: { ru: 'сдвиг {v}', en: 'offset {v}' },
         desc_confirmed: { ru: 'подтвердила {src}', en: 'confirmed by {src}' },
+        desc_conflict: { ru: 'базы расходятся', en: 'databases disagree' },
+        desc_length_diff: { ru: 'другая длина файла', en: 'different file length' },
         desc_none: { ru: 'Таймкодов не найдено', en: 'No timestamps found' },
         desc_loading: { ru: 'Загрузка…', en: 'Loading…' },
         desc_waiting: { ru: 'ждём ответ', en: 'waiting' },
@@ -724,6 +726,14 @@
     // титров 7038–7540 и сцены после титров 7540–7580.
     var HEAD_MIN = 600;
     var HEAD_SHARE = 0.4;
+    var AGREE_START = 12;                       // с: допуск по началу сегмента при сравнении баз
+    var AGREE_IOU = 0.5;                        // мин. пересечение/объединение (Jaccard) для согласия баз
+    var AGREE_TAIL_START = 15;                  // с: допуск по началу титров/превью между базами
+    var REF_INTRO_SLACK = 20;                   // с: допустимая разница длины файла и эталона для intro/recap
+    var REF_APPROX_SLACK = 15;                  // с: то же для приближённых таймкодов (approx)
+    var REF_MIN_RATIO = 0.5;                    // эталон не короче 50% длины файла
+    var REF_MAX_RATIO = 1.6;                    // эталон не длиннее 160% длины файла
+    var ANISKIP_MERGE_MAX = 120;                // с: макс. длина при склейке op + mixed-op / ed + mixed-ed
     var CHAPTER_RULES = [
         { type: 'intro', re: /^(?:op|opening(?:\s+(?:credits|theme|song|titles))?|intro(?:duction)?|title\s+sequence|main\s+titles?|опенинг|заставка|вступление|интро|начальные\s+титры)(?:\s*\d{1,2})?(?:\s*[:\-\u2013\u2014]\s*.+)?$/i },
         { type: 'credits', re: /^(?:ed|ending(?:\s+(?:credits|theme|song|titles))?|end(?:ing)?\s*credits?|credits|closing(?:\s+credits)?|outro|эндинг|титры|финальные\s+титры|конечные\s+титры)(?:\s*\d{1,2})?(?:\s*[:\-\u2013\u2014]\s*.+)?$/i },
@@ -896,11 +906,42 @@
                 .replace(/[?#].*$/, '').replace(/\/+$/, '').toLowerCase();
         },
 
-        // Правдоподобие положения в файле известной длины; ручные отметки пользователя не проверяем
+        // Правдоподобие положения и эталонной длины в файле известной длины; ручные отметки пользователя не проверяем
         plausible: function (seg, duration) {
             if (!seg || !(duration > 0) || seg.src === 'user') return true;
-            if (seg.type !== 'intro' && seg.type !== 'recap') return true;
-            return seg.start <= Math.max(HEAD_MIN, duration * HEAD_SHARE);
+            if (seg.ref > 0 && (seg.ref < duration * REF_MIN_RATIO || seg.ref > duration * REF_MAX_RATIO)) return false;
+            if (seg.type === 'intro' || seg.type === 'recap') {
+                return seg.start <= Math.max(HEAD_MIN, duration * HEAD_SHARE);
+            }
+            if (seg.type === 'credits' || seg.type === 'preview') {
+                if (seg.toEnd) return seg.start >= duration * 0.5;
+                return seg.end >= duration * 0.6;
+            }
+            return true;
+        },
+
+        // Отбрасываем неправдоподобные сегменты баз до combine(), чтобы они не заслоняли корректные данные других баз
+        filterPlausibleRecords: function (records, duration) {
+            var dropped = [], self = this;
+            if (!records || !(duration > 0)) return { records: records, dropped: dropped };
+            var out = {};
+            for (var id in records) {
+                if (!records.hasOwnProperty(id)) continue;
+                var rec = records[id];
+                out[id] = rec;
+                if (!contains(DB_SOURCES, id) || !rec || !Array.isArray(rec.s)) continue;
+                var keep = rec.s.filter(function (seg) {
+                    if (!seg || self.plausible(seg, duration)) return true;
+                    dropped.push({ src: id, type: seg.type, start: seg.start, end: seg.end, ref: seg.ref || 0 });
+                    return false;
+                });
+                if (keep.length !== rec.s.length) {
+                    out[id] = copyObject(rec);
+                    out[id].st = keep.length ? rec.st : 'empty';
+                    out[id].s = keep;
+                }
+            }
+            return { records: dropped.length ? out : records, dropped: dropped };
         },
 
         _sane: function (seg, limits) {
@@ -990,15 +1031,16 @@
             return { st: out.length ? 'ok' : 'empty', s: out, x: x };
         },
 
-        // IntroHater: массив { start, end, label, votes, verified, reportCount }.
-        // Берём подтверждённые (verified); если их нет — с votes >= 2; с жалобами — нет. По одному на тип.
+        // IntroHater: массив { start, end, label, votes, verified, reportCount, seriesSkip, source }.
+        // Берём подтверждённые (verified); если их нет — с votes >= 2; с жалобами и seriesSkip — нет. По одному на тип.
         parseIntroHater: function (status, json) {
             if (status === 404) return { st: 'empty', s: [], x: {} };
             if (status < 200 || status >= 300) throw httpFail(status);
             if (!Array.isArray(json)) throw netError('format', status);
-            var byType = {}, out = [], self = this;
+            var byType = {}, out = [], mirror = {}, hasMirror = false, self = this;
             json.forEach(function (x) {
                 if (!isObj(x)) return;
+                if (x.seriesSkip === true) return;
                 var a = toNum(x.start), b = toNum(x.end);
                 if (a === null || b === null || !(b > a) || a < 0) return;
                 var label = String(x.label || '').toLowerCase(), type = 'intro';
@@ -1011,6 +1053,8 @@
                 if (verified) seg.verified = true;
                 else seg.conf = 0.5;
                 if (!self._sane(seg)) return;
+                var srcTag = String(x.source || '').toLowerCase();
+                if (srcTag === 'introdb') seg._mirror = 'introdb';
                 (byType[type] = byType[type] || []).push(seg);
             });
             SEGMENT_TYPES.forEach(function (type) {
@@ -1020,16 +1064,58 @@
                 if (!pool.length) pool = list.filter(function (s) { return s.n >= 2; });
                 if (!pool.length) return;
                 pool.sort(function (p, q) { return (q.n - p.n) || (p.start - q.start); });
-                out.push(pool[0]);
+                var picked = pool[0];
+                if (picked._mirror) {
+                    mirror[type] = picked._mirror;
+                    hasMirror = true;
+                    delete picked._mirror;
+                }
+                out.push(picked);
             });
-            return { st: out.length ? 'ok' : 'empty', s: out, x: {} };
+            return { st: out.length ? 'ok' : 'empty', s: out, x: hasMirror ? { mirror: mirror } : {} };
+        },
+
+        _cleanAniskipList: function (list) {
+            var self = this, byType = {}, out = [], i;
+            for (i = 0; i < (list || []).length; i++) {
+                var x = list[i];
+                if (!x || !self._sane(x)) continue;
+                (byType[x.type] = byType[x.type] || []).push(x);
+            }
+            SEGMENT_TYPES.forEach(function (type) {
+                var items = byType[type];
+                if (!items) return;
+                if (type === 'intro' || type === 'credits') {
+                    var pureKind = type === 'intro' ? 'op' : 'ed';
+                    var mixedKind = type === 'intro' ? 'mixed-op' : 'mixed-ed';
+                    var pures = items.filter(function (s) { return s.kind === pureKind && (s.end - s.start) >= 60; });
+                    var mixed = items.filter(function (s) { return s.kind === mixedKind; });
+                    if (pures.length && mixed.length) {
+                        var keep = items.filter(function (s) {
+                            if (s.kind !== mixedKind) return true;
+                            for (var p = 0; p < pures.length; p++) {
+                                var pr = pures[p];
+                                if (s.start <= pr.end + MERGE_GAP && s.end >= pr.start - MERGE_GAP) {
+                                    var span = Math.max(pr.end, s.end) - Math.min(pr.start, s.start);
+                                    if (span > ANISKIP_MERGE_MAX) return false;
+                                }
+                            }
+                            return true;
+                        });
+                        for (i = 0; i < keep.length; i++) out.push(keep[i]);
+                        return;
+                    }
+                }
+                for (i = 0; i < items.length; i++) out.push(items[i]);
+            });
+            return out;
         },
 
         // Aniskip: found:false (404) — пусто; exact — точная длина, any — любая (недостающее помечается approx)
         combineAniskip: function (exact, any) {
-            var result = (exact || []).slice(), have = {};
+            var result = this._cleanAniskipList(exact), have = {};
             result.forEach(function (x) { have[x.type] = true; });
-            (any || []).forEach(function (x) {
+            this._cleanAniskipList(any).forEach(function (x) {
                 if (have[x.type]) return;
                 x = copyObject(x);
                 x.approx = true;
@@ -1083,39 +1169,182 @@
             return { st: result.length ? 'ok' : 'empty', s: result, x: { count: list.length } };
         },
 
+        _segmentsAgree: function (a, b) {
+            if (!a || !b) return false;
+            if (a.type === 'credits' || a.type === 'preview') {
+                if (Math.abs(a.start - b.start) > AGREE_TAIL_START) return false;
+                if (a.toEnd || b.toEnd) return true;
+                var oTail = Math.min(a.end, b.end) - Math.max(a.start, b.start);
+                return oTail > 0;
+            }
+            if (Math.abs(a.start - b.start) > AGREE_START) return false;
+            var inter = Math.min(a.end, b.end) - Math.max(a.start, b.start);
+            if (!(inter > 0)) return false;
+            var union = Math.max(a.end, b.end) - Math.min(a.start, b.start);
+            return union > 0 && (inter / union) >= AGREE_IOU;
+        },
+
         // ---------- Объединение источников ----------
         // records: { src: { st, s, x } }; для каждого типа берётся первый по приоритету источник, где он есть.
-        // С порогом доверия (level): если таймкоды первой базы порог не проходят, а другой базы — проходят, то
-        //  - сегмент первой базы, который целиком лежит внутри уверенного сегмента другой (± CONFIRM_SLACK с), остаётся
-        //    и получает подтверждение (seg.by): у первой базы бывает эталонная длина, по которой титры подгоняются к файлу;
-        //  - если подтверждённых сегментов нет — берутся таймкоды уверенной базы.
-        // Если не уверена ни одна база — первая по приоритету, как без порога (тогда кнопка)
+        // Межбазовый консенсус и конфликты:
+        //  - user и chapters всегда приоритетнее баз и не считаются конфликтными;
+        //  - «твёрдые» базы (без conf < 0.5) группируются по согласию (_segmentsAgree); зеркало IntroDB в IntroHater
+        //    в одном кластере с IntroDB не удваивает голос;
+        //  - если кластеров > 1, побеждает кластер с большим числом независимых голосов (при ничьей — первый по order),
+        //    а сегменты помечаются conflict: true (автопропуск блокируется на порогах low/mid/high);
+        //  - для аниме (aniskip перед theintrodb) точный (!approx) Aniskip главнее шаблонного video без рекламы;
+        //  - video без рекламы, противоречащий согласию >= 2 баз, тоже получает conflict: true.
         combine: function (records, order, level) {
-            var out = [], srcByType = {}, byType = {}, no = {}, post = null, self = this, checkTrust = level !== undefined && level !== null;
+            var out = [], srcByType = {}, byType = {}, conflictByType = {}, no = {}, post = null, self = this;
+            var checkTrust = level !== undefined && level !== null;
             records = records || {};
+            var videoHasAd = false;
+            if (records.video && records.video.st === 'ok' && Array.isArray(records.video.s)) {
+                for (var vi = 0; vi < records.video.s.length; vi++) {
+                    if (records.video.s[vi] && records.video.s[vi].type === 'ad') { videoHasAd = true; break; }
+                }
+            }
+            var aniIdx = order.indexOf('aniskip'), tidbIdx = order.indexOf('theintrodb');
+            var animeOrder = aniIdx !== -1 && (tidbIdx === -1 || aniIdx < tidbIdx);
             function ofType(id, type) {
                 var rec = records[id];
                 if (!rec || rec.st !== 'ok' || !Array.isArray(rec.s)) return [];
                 return rec.s.filter(function (seg) { return seg && seg.type === type; });
             }
             function inside(c, seg) { return c.start - CONFIRM_SLACK <= seg.start && seg.end <= c.end + CONFIRM_SLACK; }
-            ALL_TYPES.forEach(function (type) {
-                var first = null, trusted = null, sure = [];
-                for (var i = 0; i < order.length && !trusted; i++) {
-                    var list = ofType(order[i], type);
-                    if (!list.length) continue;
-                    if (!first) first = order[i];
-                    sure = checkTrust ? list.filter(function (seg) { return self.trustOk(seg, level); }) : list;
-                    if (sure.length) trusted = order[i];
+            function isSolid(seg) { return !(typeof seg.conf === 'number' && seg.conf < 0.5); }
+            function mirrorOf(src, type) {
+                var rec = records[src];
+                return rec && rec.x && rec.x.mirror ? rec.x.mirror[type] || null : null;
+            }
+            function votesOf(cluster, type) {
+                var ids = {}, count = 0;
+                for (var i = 0; i < cluster.members.length; i++) ids[cluster.members[i].src] = true;
+                for (i = 0; i < cluster.members.length; i++) {
+                    var s = cluster.members[i].src, m = mirrorOf(s, type);
+                    if (m && ids[m]) continue;
+                    count++;
                 }
-                if (!first) return;
-                srcByType[type] = first;
-                if (!trusted || trusted === first) return;
-                var confirmed = ofType(first, type).some(function (seg) {
-                    return !self.trustOk(seg, level) && sure.some(function (c) { return inside(c, seg); });
-                });
-                if (confirmed) byType[type] = { src: trusted, segs: sure };
-                else srcByType[type] = trusted;
+                return count;
+            }
+            function bestInOrder(srcIds, type) {
+                var first = null, trusted = null, sure = [];
+                for (var i = 0; i < srcIds.length && !trusted; i++) {
+                    var list = ofType(srcIds[i], type);
+                    if (!list.length) continue;
+                    if (!first) first = srcIds[i];
+                    sure = checkTrust ? list.filter(function (seg) { return self.trustOk(seg, level); }) : list;
+                    if (sure.length) trusted = srcIds[i];
+                }
+                if (!first) return null;
+                var picked = first, by = null;
+                if (trusted && trusted !== first) {
+                    var confirmed = ofType(first, type).some(function (seg) {
+                        return !self.trustOk(seg, level) && sure.some(function (c) { return inside(c, seg); });
+                    });
+                    if (confirmed) by = { src: trusted, segs: sure };
+                    else picked = trusted;
+                }
+                return { src: picked, by: by };
+            }
+            ALL_TYPES.forEach(function (type) {
+                var hasUser = ofType('user', type).length > 0 && order.indexOf('user') !== -1;
+                var hasChapters = ofType('chapters', type).length > 0 && order.indexOf('chapters') !== -1;
+                var videoList = order.indexOf('video') !== -1 ? ofType('video', type) : [];
+                var hasVideo = videoList.length > 0;
+                if (hasUser) { srcByType[type] = 'user'; return; }
+                if (hasChapters && !hasVideo) { srcByType[type] = 'chapters'; return; }
+
+                // Кластеризация «твёрдых» баз
+                var dbOrder = [], clusters = [], i, j, k;
+                for (i = 0; i < order.length; i++) {
+                    if (contains(DB_SOURCES, order[i]) && ofType(order[i], type).length) dbOrder.push(order[i]);
+                }
+                for (i = 0; i < dbOrder.length; i++) {
+                    var sid = dbOrder[i], slist = ofType(sid, type);
+                    var solid = slist.filter(isSolid);
+                    if (!solid.length) continue;
+                    var placed = false;
+                    for (j = 0; j < clusters.length && !placed; j++) {
+                        for (k = 0; k < clusters[j].members.length && !placed; k++) {
+                            var rep = clusters[j].members[k].seg;
+                            for (var q = 0; q < solid.length; q++) {
+                                if (self._segmentsAgree(solid[q], rep)) {
+                                    clusters[j].members.push({ src: sid, seg: solid[q] });
+                                    placed = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!placed) clusters.push({ members: [{ src: sid, seg: solid[0] }], firstIdx: i });
+                }
+
+                var winCluster = null, winVotes = 0, dissentCluster = null, dissentVotes = 0;
+                for (i = 0; i < clusters.length; i++) {
+                    var v = votesOf(clusters[i], type);
+                    if (!winCluster || v > winVotes || (v === winVotes && clusters[i].firstIdx < winCluster.firstIdx)) {
+                        if (winCluster && (!dissentCluster || winVotes > dissentVotes)) {
+                            dissentCluster = winCluster;
+                            dissentVotes = winVotes;
+                        }
+                        winCluster = clusters[i];
+                        winVotes = v;
+                    } else if (!dissentCluster || v > dissentVotes) {
+                        dissentCluster = clusters[i];
+                        dissentVotes = v;
+                    }
+                }
+
+                var dbChoice = null;
+                if (clusters.length > 1 && winCluster) {
+                    var winSrcs = [];
+                    for (i = 0; i < dbOrder.length; i++) {
+                        for (j = 0; j < winCluster.members.length; j++) {
+                            if (winCluster.members[j].src === dbOrder[i]) { winSrcs.push(dbOrder[i]); break; }
+                        }
+                    }
+                    dbChoice = bestInOrder(winSrcs, type);
+                    if (dbChoice && dissentCluster) {
+                        var dm = dissentCluster.members[0];
+                        conflictByType[type] = { src: dm.src, start: dm.seg.start, end: dm.seg.end };
+                    }
+                } else if (dbOrder.length) {
+                    dbChoice = bestInOrder(dbOrder, type);
+                }
+
+                if (hasVideo) {
+                    if (type !== 'ad' && animeOrder && !videoHasAd && dbChoice && dbChoice.src === 'aniskip' && !conflictByType[type]) {
+                        var exactAni = ofType('aniskip', type).some(function (seg) { return !seg.approx; });
+                        if (exactAni) {
+                            srcByType[type] = 'aniskip';
+                            if (dbChoice.by) byType[type] = dbChoice.by;
+                            return;
+                        }
+                    }
+                    srcByType[type] = 'video';
+                    if (type !== 'ad' && !videoHasAd && clusters.length === 1 && winVotes >= 2 && winCluster) {
+                        var agreesVideo = false;
+                        for (i = 0; i < videoList.length && !agreesVideo; i++) {
+                            for (j = 0; j < winCluster.members.length; j++) {
+                                if (self._segmentsAgree(videoList[i], winCluster.members[j].seg)) { agreesVideo = true; break; }
+                            }
+                        }
+                        if (!agreesVideo) {
+                            var wm = winCluster.members[0];
+                            conflictByType[type] = { src: wm.src, start: wm.seg.start, end: wm.seg.end };
+                        }
+                    }
+                    return;
+                }
+
+                if (hasChapters) { srcByType[type] = 'chapters'; return; }
+                if (dbChoice) {
+                    srcByType[type] = dbChoice.src;
+                    if (dbChoice.by) byType[type] = dbChoice.by;
+                    return;
+                }
+                if (ofType('det', type).length && order.indexOf('det') !== -1) srcByType[type] = 'det';
             });
             for (var i = 0; i < order.length; i++) {
                 var rec = records[order[i]];
@@ -1123,13 +1352,14 @@
                 for (var j = 0; j < rec.s.length; j++) {
                     var seg = rec.s[j];
                     if (!seg || srcByType[seg.type] !== order[i]) continue;
-                    var by = byType[seg.type], c = null;
+                    var by = byType[seg.type], c = null, confInfo = conflictByType[seg.type] || null;
                     if (by && !self.trustOk(seg, level)) {
                         c = by.segs.filter(function (x) { return inside(x, seg); })[0] || null;
                     }
-                    if (c) {
+                    if (c || confInfo) {
                         var m = copyObject(seg);
-                        m.by = { src: by.src, conf: c.conf, n: c.n, verified: c.verified, approx: c.approx };
+                        if (c) m.by = { src: by.src, conf: c.conf, n: c.n, verified: c.verified, approx: c.approx };
+                        if (confInfo) { m.conflict = true; m.dissent = confInfo; }
                         out.push(m);
                     } else out.push(seg);
                 }
@@ -1147,10 +1377,13 @@
         trustOk: function (seg, level) {
             var lv = TRUST_LEVELS.hasOwnProperty(level) ? TRUST_LEVELS[level] : 1;
             if (!seg || this.isHeuristic(seg)) return false;
+            if (lv === 0) return true;
+            if (seg.src === 'user' || seg.src === 'chapters') return true;
+            if (seg.conflict || seg.refDiff) return false;
+            if (seg.src === 'video') return true;
             // подтверждение другой базы (combine): сегмент внутри её уверенного сегмента
             if (seg.by && this.trustOk({ type: seg.type, start: seg.start, end: seg.end, src: seg.by.src, conf: seg.by.conf,
                 n: seg.by.n, verified: seg.by.verified, approx: seg.by.approx }, level)) return true;
-            if (lv === 0 || seg.src === 'user' || seg.src === 'video' || seg.src === 'chapters') return true;
             if (seg.src === 'aniskip') return !(seg.approx && lv >= 2);
             var conf = typeof seg.conf === 'number' ? seg.conf : null;
             var n = typeof seg.n === 'number' ? seg.n : 1;
@@ -1177,16 +1410,24 @@
             });
             return segments.map(function (seg) {
                 if (!seg || !contains(DB_SOURCES, seg.src)) return seg;
-                var s = copyObject(seg), delta = 0;
+                var s = copyObject(seg), delta = 0, refDiff = 0;
                 if (auto && duration > 0 && seg.ref > 0 && endType(seg) && anchored[seg.src + '|' + seg.ref]) {
                     var d = duration - seg.ref;
                     if (Math.abs(d) >= 1.5 && Math.abs(d) <= AUTO_SHIFT_MAX && (d > 0 || tail(seg))) delta = d;
                 }
+                if (!manual && duration > 0 && seg.ref > 0 && (seg.type === 'intro' || seg.type === 'recap')) {
+                    var diff = duration - seg.ref;
+                    var limit = seg.approx ? REF_APPROX_SLACK : REF_INTRO_SLACK;
+                    if (Math.abs(diff) > limit) refDiff = Math.round(diff);
+                }
                 delta += manual;
-                if (!delta) return seg;
-                s.start = Math.max(0, round3(seg.start + delta));
-                if (!seg.toEnd) s.end = round3(seg.end + delta);
-                s.shift = round3(delta);
+                if (!delta && !refDiff) return seg;
+                if (delta) {
+                    s.start = Math.max(0, round3(seg.start + delta));
+                    if (!seg.toEnd) s.end = round3(seg.end + delta);
+                    s.shift = round3(delta);
+                }
+                if (refDiff) s.refDiff = refDiff;
                 return s.end > s.start ? s : null;
             }).filter(function (s) { return !!s; });
         },
@@ -1201,7 +1442,7 @@
         },
 
         isSeriesCard: function (card, se) {
-            if (se && se.season !== null && se.episode !== null) return true;
+            if (se && se.season !== null && se.episode !== null && se.season >= 0 && se.episode > 0) return true;
             if (!card) return false;
             return !!(card.name && !card.title) || !!card.number_of_seasons || !!card.first_air_date;
         },
@@ -1327,13 +1568,14 @@
             window = window || 360;
             if (!Array.isArray(cues) || cues.length < 5) return null;
             cues = cues.slice().sort(function (a, b) { return a.start - b.start; });
-            var best = null, longest = 0;
+            var best = null, longest = 0, maxEnd = cues[0].end;
             if (cues[0].start >= 15 && cues[0].start <= 150) {
                 longest = cues[0].start;
                 best = { type: 'intro', start: 0, end: Math.round(cues[0].start), src: 'subs' };
             }
-            for (var i = 0; i < cues.length - 1 && !(cues[i].end > window); i++) {
-                var gapStart = cues[i].end, gapEnd = cues[i + 1].start, gap = gapEnd - gapStart;
+            for (var i = 0; i < cues.length - 1 && !(maxEnd > window); i++) {
+                if (cues[i].end > maxEnd) maxEnd = cues[i].end;
+                var gapStart = maxEnd, gapEnd = cues[i + 1].start, gap = gapEnd - gapStart;
                 if (gap >= 15 && gap <= 150 && gapStart < window && gap > longest) {
                     longest = gap;
                     best = { type: 'intro', start: Math.round(gapStart), end: Math.round(gapEnd), src: 'subs' };
@@ -3063,6 +3305,10 @@
                     try {
                         var t = video.currentTime;
                         if (t - startTime > DETECT_WINDOW || t > DETECT_WINDOW + 60) return self._stopSampling(self._analyzeEnergy(samples));
+                        if (samples.length) {
+                            var prev = samples[samples.length - 1].time;
+                            if (t < prev - 2 || t - prev > 5) return self._stopSampling(null);
+                        }
                         if (video.paused) return;
                         self._analyser.getByteFrequencyData(data);
                         var sum = 0;
@@ -3553,11 +3799,13 @@
         show: function (text) {
             if (Button.isVisible()) return this.hide();
             injectCSS();
-            if (!this._el) {
+            if (!this._el || !this._el.parentNode || (document.body && !document.body.contains(this._el))) {
+                if (this._el && this._el.parentNode) this._el.parentNode.removeChild(this._el);
                 var el = document.createElement('div');
                 el.className = 'skip-intro-warn';
                 playerHost().appendChild(el);
                 this._el = el;
+                this._text = '';
                 Hdr.apply(el);
                 setTimeout(function () { if (Warn._el === el && Warn._text) el.classList.add('visible'); }, 30);
             } else {
@@ -4290,6 +4538,8 @@
     var MIN_EPISODE = 60;           // с: короче — не серия
     var YOUTUBE_RE = /(?:youtube\.com|youtu\.be)\//i;
     var READY_WAIT = 5e3;           // мс: сколько автопропуск ждёт, пока у видео появятся данные (readyState >= 2)
+    var DB_SETTLE_WAIT = 2500;      // мс: сколько автопропуск ждёт ответы остальных баз (и Aniskip для аниме)
+    var STALE_TIME_MS = 500;        // мс: игнорировать устаревший timeupdate (> 60 с) от прошлой серии до loadeddata
     var SEEK_TRIES = 3;             // попыток своей перемотки, если позиция не сдвинулась
     var SEEK_CHECK = 8e3;           // мс после последней перемотки: дольше её не проверяем
 
@@ -4380,6 +4630,9 @@
             this._post = null;
             this._duration = 0;
             this._dataLoaded = false;
+            this._startAt = now();
+            this._loadAt = 0;
+            this._waitDbLogged = {};
             this._durPromise = null;
             this._mode = 'default';
             this._idle = '';
@@ -4437,6 +4690,9 @@
                     if (e === null) e = toInt(m[2]);
                 }
             }
+            if (s !== null && s < 0) s = null;
+            if (e !== null && e <= 0) e = null;
+            if (s === 0 && e === null) s = null;
             return { season: s, episode: e };
         },
 
@@ -4596,9 +4852,12 @@
                 if (rec) records[id] = { st: rec.st, s: rec.s || [], x: rec.x || {} };
             });
             records = Logic.withoutFirstRecap(records, ctx).records;
-            var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, Settings.confidence());
+            if (guessDur > 0) records = Logic.filterPlausibleRecords(records, guessDur).records;
+            var level = Settings.confidence();
+            var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, level);
             var segs = c.segments.filter(function (s) { return !Logic.isHeuristic(s); });
             segs = Logic.applyShift(segs, guessDur || 0, Series.get(ctx.tmdb).shift, !!(guessDur && Settings.autoShift()));
+            if (level !== 'off') segs = segs.filter(function (s) { return !s.conflict && !s.refDiff; });
             return guessDur > 0 ? segs.filter(function (s) { return Logic.plausible(s, guessDur); }) : segs;
         },
 
@@ -4638,10 +4897,10 @@
 
         _waitDur: function (isCurrent) {
             if (this._durPromise) return this._durPromise;
-            var self = this;
+            var self = this, loadedTicks = 0;
             this._durPromise = delay(500).then(function () {
                 if (!isCurrent()) return 0;
-                return Net.waitDuration(isCurrent, DURATION_WAIT, function () { return self._dataLoaded; });
+                return Net.waitDuration(isCurrent, DURATION_WAIT, function () { return self._dataLoaded && ++loadedTicks > 2; });
             }).then(function (d) {
                 if (d && isCurrent()) self._lastDuration = d;     // для кэша на 'create' следующего запуска
                 return d;
@@ -4655,6 +4914,8 @@
             this._records = {};
             this._loadDone = false;
             this._detect = '';
+            this._loadAt = now();
+            this._waitDbLogged = {};
             this._durPromise = null;
             // imdb_id нужен только IntroDB/IntroHater: остальные источники стартуют сразу, не дожидаясь TMDB
             var imdbP = this._ensureImdb(ctx).then(function (id) {
@@ -4756,11 +5017,12 @@
                 records.video = { st: 'ok', s: Logic.fromSource(this._source, dur) };
             }
             var first = Logic.withoutFirstRecap(records, ctx);
+            var dropLogged = this._dropLogged || (this._dropLogged = {});
             if (first.dropped.length) {
-                var seen = this._dropLogged || (this._dropLogged = {}), fresh = first.dropped.filter(function (d) {
+                var fresh = first.dropped.filter(function (d) {
                     var sig = 'first|' + d.src + '|' + d.start + '-' + d.end;
-                    if (seen[sig]) return false;
-                    seen[sig] = true;
+                    if (dropLogged[sig]) return false;
+                    dropLogged[sig] = true;
                     return true;
                 });
                 records = first.records;
@@ -4768,10 +5030,22 @@
                     return d.src + ' ' + fmtTime(d.start) + '\u2013' + fmtTime(d.end);
                 }).join(', '));
             }
+            if (dur > 0) {
+                var fp = Logic.filterPlausibleRecords(records, dur);
+                if (fp.dropped.length) {
+                    records = fp.records;
+                    fp.dropped.forEach(function (d) {
+                        var sig = 'pre|' + d.type + d.start + '-' + d.end + d.src;
+                        if (!dropLogged[sig]) {
+                            log('Dropped implausible', d.type, d.start + '-' + d.end, '(' + d.src + (d.ref ? ', ref ' + Math.round(d.ref) : '') + ') for length', Math.round(dur));
+                            dropLogged[sig] = true;
+                        }
+                    });
+                }
+            }
             var c = Logic.combine(records, ctx.anime === true ? Logic.ORDER_ANIME : Logic.ORDER_OTHER, Settings.confidence());
             var segs = Logic.applyShift(c.segments, dur, s.shift, Settings.autoShift());
             if (dur) {
-                var dropLogged = this._dropLogged || (this._dropLogged = {});
                 segs = AniskipCore.applyOffsets(segs, dur).filter(function (seg) {
                     if (Logic.plausible(seg, dur)) return true;
                     var sig = seg.type + seg.start + '-' + seg.end + seg.src;
@@ -4780,6 +5054,23 @@
                     return false;
                 });
             }
+            segs.forEach(function (seg) {
+                if (seg.conflict && seg.dissent) {
+                    var csig = 'conf|' + seg.type + '|' + seg.src + '|' + seg.start + '|' + seg.dissent.src + '|' + seg.dissent.start;
+                    if (!dropLogged[csig]) {
+                        log('Conflict on', seg.type + ':', seg.src, fmtTime(seg.start) + '\u2013' + fmtTime(seg.end),
+                            'vs', seg.dissent.src, fmtTime(seg.dissent.start) + '\u2013' + fmtTime(seg.dissent.end), '\u2014 button only');
+                        dropLogged[csig] = true;
+                    }
+                }
+                if (seg.refDiff) {
+                    var rsig = 'ref|' + seg.type + '|' + seg.src + '|' + seg.refDiff;
+                    if (!dropLogged[rsig]) {
+                        log('Length mismatch on', seg.type, '(' + seg.src + ', ref diff ' + (seg.refDiff > 0 ? '+' : '') + seg.refDiff + ' s) \u2014 button only');
+                        dropLogged[rsig] = true;
+                    }
+                }
+            });
             segs = segs.map(function (seg) {
                 var x = copyObject(seg);
                 counts[x.type] = (counts[x.type] || 0) + 1;
@@ -4788,7 +5079,8 @@
             });
             // для отчёта: итоговый список (одна запись на изменение)
             var segLog = segs.map(function (x) {
-                return x.type + ' ' + fmtTime(x.start) + '\u2013' + (x.toEnd && !dur ? 'end' : fmtTime(x.end)) + ' ' + x.src + (x.approx ? '~' : '');
+                return x.type + ' ' + fmtTime(x.start) + '\u2013' + (x.toEnd && !dur ? 'end' : fmtTime(x.end)) + ' ' + x.src +
+                    (x.conflict ? '!' : '') + ((x.approx || x.refDiff) ? '~' : '');
             }).join(', ') || 'none';
             if (segLog !== this._segLog && (this._segLog || segLog !== 'none')) {
                 this._segLog = segLog;
@@ -4809,8 +5101,12 @@
             this._segments = segs;
             if (this._active) {
                 var still = this._byKey(this._active.k);
-                if (!still) this._hideButton();
-                else this._active = still;
+                var curT = videoTime();
+                if (!still || curT < still.start || curT >= still.end || (Button.isCountdown() && !Logic.trustOk(still, Settings.confidence()))) {
+                    this._hideButton();
+                } else {
+                    this._active = still;
+                }
             }
             this._drawMarks(true);
         },
@@ -4920,6 +5216,7 @@
                 return;
             }
             var time = e && typeof e.current === 'number' && isFinite(e.current) ? e.current : videoTime();
+            if (!this._dataLoaded && !this._resumed && time > 60 && now() - this._startAt < STALE_TIME_MS) return;
             this._checkSeek(time);
             var segs = this._enabled();
             if (!segs.length) {
@@ -4972,17 +5269,43 @@
             return this._mode === 'auto' || Settings.isAutoSkip();
         },
 
+        _sourceHasAd: function () {
+            return !!(this._source && Array.isArray(this._source.ad) && this._source.ad.length);
+        },
+
+        // Ждём ответы остальных баз (до DB_SETTLE_WAIT) перед автопропуском, чтобы быстрый кэш или шаблонный
+        // источник видео на аниме не перемотал серию до прихода конфликтующей или более точной базы
+        _waitingDbs: function (seg) {
+            if (!seg || this._loadDone || !this._loadAt || now() - this._loadAt >= DB_SETTLE_WAIT) return false;
+            if (seg.src === 'user' || seg.src === 'chapters' || seg.type === 'ad') return false;
+            var wait = false;
+            if (seg.src === 'video') {
+                if (this._ctx && this._ctx.anime === true && !this._sourceHasAd() && contains(this._ids, 'aniskip') && !this._records.aniskip) {
+                    wait = true;
+                }
+            } else {
+                wait = !this._dbSettled();
+            }
+            if (wait && !this._waitDbLogged[seg.k]) {
+                this._waitDbLogged[seg.k] = true;
+                log('Waiting for databases to settle before auto-skip of', seg.type, '(' + seg.src + ')');
+            }
+            return wait;
+        },
+
         _decide: function (seg, dur) {
             this._active = seg;
             if (this._wouldAuto(seg)) {
-                if (this._notReady(seg)) { this._active = null; return; }
+                if (this._waitingDbs(seg) || this._notReady(seg)) { this._active = null; return; }
                 return this._doSkip(seg, true);
             }
             var introLike = seg.type === 'intro' || seg.type === 'recap';
             var smart = this._mode !== 'button' && !Logic.isHeuristic(seg) && !(this._resumed && introLike) &&
                 Logic.trustOk(seg, Settings.confidence()) && Smart.hasSkipped(this._ctx.tmdb, seg.type);
-            if (smart) this._showCountdown(seg, dur);
-            else this._showButton(seg, dur);
+            if (smart) {
+                if (this._waitingDbs(seg)) { this._active = null; return; }
+                this._showCountdown(seg, dur);
+            } else this._showButton(seg, dur);
         },
 
         _nextLabel: function (seg, dur) {
@@ -5264,7 +5587,9 @@
             this._segments.forEach(function (s) {
                 var to = s.end >= Logic.END_SENTINEL ? tr('desc_end') : fmtTime(s.end);
                 var extra = (s.approx ? ', \u2248' : '') + (s.shift ? ', ' + tr('desc_shift', { v: Menu._shiftText(s.shift) }) : '') +
-                    (s.by ? ', ' + tr('desc_confirmed', { src: sourceName(s.by.src) }) : '');
+                    (s.by ? ', ' + tr('desc_confirmed', { src: sourceName(s.by.src) }) : '') +
+                    (s.conflict ? ', ' + tr('desc_conflict') : '') +
+                    (s.refDiff ? ', ' + tr('desc_length_diff') : '');
                 parts.push(typeName(s.type) + ' ' + fmtTime(s.start) + '\u2013' + to + ' (' + sourceName(s.src) + extra + ')');
             });
             if (!parts.length) parts.push(tr(this._loadDone ? 'desc_none' : 'desc_loading'));

@@ -435,11 +435,13 @@
         show: function (text) {
             if (Button.isVisible()) return this.hide();
             injectCSS();
-            if (!this._el) {
+            if (!this._el || !this._el.parentNode || (document.body && !document.body.contains(this._el))) {
+                if (this._el && this._el.parentNode) this._el.parentNode.removeChild(this._el);
                 var el = document.createElement('div');
                 el.className = 'skip-intro-warn';
                 playerHost().appendChild(el);
                 this._el = el;
+                this._text = '';
                 Hdr.apply(el);
                 setTimeout(function () { if (Warn._el === el && Warn._text) el.classList.add('visible'); }, 30);
             } else {

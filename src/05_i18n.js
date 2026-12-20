@@ -188,6 +188,8 @@
         desc_end: { ru: 'конец', en: 'end' },
         desc_shift: { ru: 'сдвиг {v}', en: 'offset {v}' },
         desc_confirmed: { ru: 'подтвердила {src}', en: 'confirmed by {src}' },
+        desc_conflict: { ru: 'базы расходятся', en: 'databases disagree' },
+        desc_length_diff: { ru: 'другая длина файла', en: 'different file length' },
         desc_none: { ru: 'Таймкодов не найдено', en: 'No timestamps found' },
         desc_loading: { ru: 'Загрузка…', en: 'Loading…' },
         desc_waiting: { ru: 'ждём ответ', en: 'waiting' },
