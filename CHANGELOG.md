@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-20
+
+Fixes premature end-of-episode credits skip prompts on shorter files across TV shows and improves credits database selection after an intro numbering conflict.
+
+### Fixed
+
+- **Premature credits skip on shorter files (`Logic.applyShift`).** Auto-fitting credits to file length (`skip_intro_autoshift`) previously shifted `toEnd` credits backwards by up to `120 s` when the playing file was shorter than the database reference duration (`group_duration_ms` / `episodeLength`). Because streaming masters routinely append 10–240 s of extra studio logos and international dubbing cards after credits start, shorter WEB-DL/Blu-ray rips had their skip button pushed 5–120 s back into the closing scene of the episode. Auto-shift now only shifts forward when `duration > ref` (`1.5..120 s`), matching Lampa's own `mapSegment` rule; negative manual per-show shifts continue to work.
+- **Stale DB choice on credits after an intro conflict (`Logic.combine`).** When a database is strictly outvoted on `intro` by an independent majority of other databases (for example TVDB vs IMDb/TMDB split-episode numbering offsets), it is now demoted for `recap`, `credits`, and `preview` on the same episode so the winning database's timestamps are preferred instead of being overridden or falsely confirmed by the outvoted database.
+- **Amazon WEB-DL intro chapter titles (`Logic.chapterType`).** `CHAPTER_RULES` now recognizes compound opening chapter titles such as `Opening Credits & Title Sequence` and `Intro & Credits`.
+
+### Changed
+
+- Updated the `set_autoshift_d` setting description in `src/05_i18n.js` (and the Known Issues note in `README.md` / `README.ru.md`) to reflect forward-only auto-shift.
+
+### Tested
+
+- Automated unit tests: **177/177** passed locally (`t_core`: 59, `t_runtime`: 83, `t_i18n`: 16, `t_compat`: 4, `t_proxy`: 15) + `node e2e/e2e_segments.js` (96,974 + 87,847 segment checks) + ES5 compatibility check + strict publish privacy scan (`npm run check -- --strict`).
+- Playwright browser E2E scenarios run in GitHub Actions CI on push to `main`.
+- Not tested on a TV yet.
+
 ## [1.2.2] - 2026-12-20
 
 Fixes premature intro and credits skipping caused by cross-database numbering conflicts, unverified IntroHater blanket fallbacks, implausible Aniskip segments, ad-free balancer templates overriding exact anime timestamps, and unflagged file-length drift.

@@ -19,11 +19,11 @@
 
 ---
 
-> **Version 1.2.2** — prevents premature intro and credits skips with cross-database consensus and conflict downgrade,
-> stricter IntroHater/Aniskip plausibility filtering, exact Aniskip priority over ad-free balancer templates, file-length
-> drift detection, and playback edge-case fixes. 1.2.1 added security and privacy hardening, **IntroDB proxy 1.2**, and
-> E2E tests in CI. Tested by the maintainer on an **LG OLED TV (webOS 25)** and an **Android TV box (Tanix TX9)** through
-> 1.1.1 — see [Tested devices](#tested-devices). Samsung Tizen has not been tested on a real device yet.
+> **Version 1.2.3** — fixes premature end-of-episode credits skip prompts on shorter files (forward-only auto-shift),
+> demotes intro-outvoted databases when choosing credits, and recognizes Amazon WEB-DL intro chapter titles. 1.2.2 added
+> cross-database consensus, stricter IntroHater/Aniskip filtering, and anime/balancer priority. Tested by the maintainer on
+> an **LG OLED TV (webOS 25)** and an **Android TV box (Tanix TX9)** through 1.1.1 — see [Tested devices](#tested-devices).
+> Samsung Tizen has not been tested on a real device yet.
 
 ---
 
@@ -168,11 +168,11 @@ Reports from other devices are welcome, especially Samsung Tizen and older webOS
    This address always serves the latest **stable** release. To pin an exact version, use jsDelivr:
 
    ```text
-   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.2/dist/autoskip.js
+   https://cdn.jsdelivr.net/gh/emoorpheus/lampa-skip-intro@v1.2.3/dist/autoskip.js
    ```
 
 3. Restart Lampa (close the app completely and open it again).
-4. Open **Settings → Skip Intro → Diagnostics**: **Plugin version** shows **Skip Intro 1.2.2** when the new file is loaded.
+4. Open **Settings → Skip Intro → Diagnostics**: **Plugin version** shows **Skip Intro 1.2.3** when the new file is loaded.
    Press **Check now** to see which sources are reachable from your network.
 5. Play an episode that has known timestamps (for example *Game of Thrones* S01E01). When the intro starts,
    **Skip intro** appears — press **OK**.
@@ -186,7 +186,7 @@ Lampa adds its cache-busting `reset` parameter only to URLs **without** an IPv4 
 Put the version into the URL and change it with every update:
 
 ```text
-http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.2
+http://<YOUR_SERVER_IP>:<PORT>/plugins/autoskip.js?v=1.2.3
 ```
 
 > Do not use `raw.githubusercontent.com` links: GitHub serves them as `text/plain` with `X-Content-Type-Options: nosniff`,
@@ -263,7 +263,7 @@ own server by IP address ([docs/self-hosting.md](docs/self-hosting.md)).
   “IntroDB: no response (CORS or no network?)”, and the other sources still work.
 - **Samsung Tizen** has not been tested on a real device.
 - **Files that differ from the database's reference file** (for example a copy from an online source with an ad inserted at the start):
-  intros are not moved, only the credits near the end are fitted to the file length (up to 2 min, **Fit credits to the file length**).
+  intros are not moved, and credits near the end move forward only for longer files (up to 2 min, **Fit credits to the file length**).
   Use the per-show offset in the player menu or mark the segment yourself.
 - **Self-hosted by IP:** after an update the TV may keep the old file — use `?v=<version>` (see [Installation](#self-hosting-lampac-or-any-web-server)).
 
