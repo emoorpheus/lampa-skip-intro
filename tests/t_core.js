@@ -191,7 +191,7 @@ test('Главы MKV (ffprobe TorrServer): Opening/Ending/Preview, номера 
     eq(r.s.map((s) => [s.type, s.start, s.end]), [['intro', 95, 185], ['credits', 1300, 1390], ['preview', 1390, 1420]]);
     eq(r.x, { count: 5 });
     // распознавание названий
-    const cases = { 'OP': 'intro', 'Opening Credits': 'intro', 'Intro': 'intro', 'Заставка': 'intro', 'Опенинг 2': 'intro',
+    const cases = { 'OP': 'intro', 'Opening Credits': 'intro', 'Opening Credits & Title Sequence': 'intro', 'Intro & Credits': 'intro', 'Opening the Door': null, 'Intro': 'intro', 'Заставка': 'intro', 'Опенинг 2': 'intro',
         'ED': 'credits', 'End Credits': 'credits', 'Титры': 'credits', 'Ending Theme': 'credits', 'Recap': 'recap', 'Previously on Lost': 'recap',
         'Next Episode Preview': 'preview', 'Превью': 'preview', 'Chapter 5': null, 'Part B': null, 'Epilogue': null, 'Edit': null };
     for (const t of Object.keys(cases)) assert.strictEqual(L.chapterType(t), cases[t], t);
@@ -311,9 +311,9 @@ test('applyShift: «Железный человек» на TX9 — файл на
     eq(a.map((s) => [s.src, s.type, s.start, s.end, s.shift || 0]), [['theintrodb', 'intro', 0, 40, 0], ['theintrodb', 'credits', 7133.2, 7606.2, 94.2],
         ['theintrodb', 'credits', 7640.2, 7655.2, 94.2], ['introdb', 'credits', 7038, 7540, 0]]);
     assert.ok(Math.abs(a[1].start - (60 * 118 + 54)) < 1.5, 'начало титров совпадает с проверкой пользователя');
-    // файл короче эталона: едет только хвостовой сегмент (недостающее может быть после титров)
+    // файл короче эталона: назад не сдвигаем (недостающее в хвосте — логотипы студий/титры дубляжа)
     const b = L.applyShift(segs, 7500, 0, true);
-    eq(b.map((s) => [s.start, s.end]), [[0, 40], [7039, 7512], [7484.2, 7499.2], [7038, 7540]]);
+    eq(b.map((s) => [s.start, s.end]), [[0, 40], [7039, 7512], [7546, 7561], [7038, 7540]]);
     // без хвостового сегмента у базы ничего не едет
     eq(L.applyShift(segs.slice(0, 2), 7656, 0, true).map((s) => s.start), [0, 7039]);
     // разница больше 120 с — не трогаем; подгонка выключена — не трогаем
@@ -990,6 +990,66 @@ test('gapIntro: перекрывающиеся реплики/надписи н�
         { start: 160, end: 165 }
     ];
     assert.strictEqual(L.gapIntro(cues, 360), null);
+});
+
+test('applyShift: титры не сдвигаются назад при duration < ref (Офис S6E23, Stranger Things S2E3)', () => {
+    const { L, P } = core();
+    // Офис S6E23: файл 1327 с, ref TheIntroDB 1337 с (d = -10 с) — титры остаются на 1289, не 1279
+    const off = L.applyShift(P([{ type: 'credits', start: 1289, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb', ref: 1337 }]), 1327, 0, true)[0];
+    assert.strictEqual(off.start, 1289);
+    assert.strictEqual(off.shift, undefined);
+    // Stranger Things S2E3: файл 3000 с, ref 3114 с (d = -114 с) — титры остаются на 2873.5, не 2759.5
+    const st = L.applyShift(P([{ type: 'credits', start: 2873.5, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb', ref: 3114 }]), 3000, 0, true)[0];
+    assert.strictEqual(st.start, 2873.5);
+    assert.strictEqual(st.shift, undefined);
+    // Файл длиннее эталона (d > 0) — сдвиг вперёд по-прежнему работает
+    const fwd = L.applyShift(P([{ type: 'credits', start: 1289, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb', ref: 1337 }]), 1367, 0, true)[0];
+    assert.strictEqual(fwd.start, 1319);
+    assert.strictEqual(fwd.shift, 30);
+    // Ручной отрицательный сдвиг по-прежнему работает
+    const man = L.applyShift(P([{ type: 'credits', start: 1289, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb', ref: 1337 }]), 1327, -5, true)[0];
+    assert.strictEqual(man.start, 1284);
+    assert.strictEqual(man.shift, -5);
+});
+
+test('combine: база, проигравшая большинство на intro, понижается при выборе credits', () => {
+    const { L, P } = core();
+    // Офис S6E22/S6E24: TheIntroDB проиграл 1:2 по intro — для credits берётся IntroDB, а не TheIntroDB
+    const outvoted = P({
+        theintrodb: { st: 'ok', s: [
+            { type: 'intro', start: 105, end: 126, src: 'theintrodb', conf: 0.85, n: 17, ref: 1332 },
+            { type: 'credits', start: 1280.8, end: L.END_SENTINEL, toEnd: true, src: 'theintrodb', conf: 1, n: 9, ref: 1332 }
+        ] },
+        introdb: { st: 'ok', s: [
+            { type: 'intro', start: 56, end: 76, src: 'introdb', conf: 1, n: 2 },
+            { type: 'credits', start: 1290, end: 1343, src: 'introdb', conf: 1, n: 1 }
+        ] },
+        introhater: { st: 'ok', s: [
+            { type: 'intro', start: 56, end: 76, src: 'introhater', n: 1, verified: true }
+        ] }
+    });
+    const c = L.combine(outvoted, L.ORDER_OTHER, 'high');
+    const cr = c.segments.filter((s) => s.type === 'credits')[0];
+    assert.strictEqual(cr.src, 'introdb');
+    assert.strictEqual(cr.start, 1290);
+    assert.ok(!cr.by, 'проигравшая база не подтверждает credits победителя');
+
+    // Ничья 1:1 по intro: TheIntroDB не проиграл большинство и сохраняет приоритет на credits
+    const tie = P({
+        theintrodb: J(outvoted).theintrodb,
+        introdb: J(outvoted).introdb
+    });
+    const ct = L.combine(tie, L.ORDER_OTHER, 'high');
+    assert.strictEqual(ct.segments.filter((s) => s.type === 'credits')[0].src, 'theintrodb');
+
+    // Если credits есть только у проигравшей базы — всё равно берём её как запасной вариант
+    const onlyOut = P({
+        theintrodb: J(outvoted).theintrodb,
+        introdb: { st: 'ok', s: [{ type: 'intro', start: 56, end: 76, src: 'introdb', conf: 1, n: 2 }] },
+        introhater: J(outvoted).introhater
+    });
+    const co = L.combine(onlyOut, L.ORDER_OTHER, 'high');
+    assert.strictEqual(co.segments.filter((s) => s.type === 'credits')[0].src, 'theintrodb');
 });
 
 run('autoskip ' + PKG.version + ' — логика');

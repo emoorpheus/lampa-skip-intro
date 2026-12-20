@@ -121,7 +121,7 @@
         // Настройки: Дополнительно
         set_more: { ru: 'Дополнительно', en: 'Advanced' },
         set_autoshift: { ru: 'Подгонять титры под длину файла', en: 'Fit credits to the file length' },
-        set_autoshift_d: { ru: 'Если файл длиннее или короче, чем в базе (до 2 мин), титры у конца файла сдвигаются вместе с концом. Заставки не сдвигаются', en: 'If the file is up to 2 min longer or shorter than in the database, credits near the end move with the end of the file. Intros are not moved' },
+        set_autoshift_d: { ru: 'Если файл длиннее, чем в базе (до 2 мин), титры у конца файла сдвигаются вперёд вместе с концом. Назад (у более коротких файлов) и для заставок сдвиг не делается', en: 'If the file is up to 2 min longer than in the database, credits near the end move forward with the end of the file. Shorter files and intros are not shifted' },
         set_hdr_dim: { ru: 'Приглушать кнопку в HDR', en: 'Dim the button in HDR' },
         set_hdr_dim_d: { ru: 'Работает вместе с плагином «Адаптивные субтитры»', en: 'Works together with the Adaptive Subtitles plugin' },
         set_submit: { ru: 'Помогать Aniskip', en: 'Contribute to Aniskip' },

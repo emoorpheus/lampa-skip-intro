@@ -1538,4 +1538,20 @@ test('Warn.show пересоздаёт оторванный DOM-элемент; 
     assert.strictEqual(result, null, 'AudioDet остановился при скачке позиции');
 });
 
+test('Офис S6E23: файл короче group_duration_ms и конфликт intro — титры не уезжают на 21:19 и берутся из IntroDB', async () => {
+    const env = setup({ android: true, settings: { skip_intro_auto: 'false', skip_intro_confidence: 'high' } });
+    const OFFICE = { id: 2316, name: 'The Office', original_name: 'The Office', imdb_id: 'tt0386676', first_air_date: '2005-03-24', number_of_seasons: 9, genres: [{ id: 35 }] };
+    tidb(env, { S6E23: { group_duration_ms: 1337000, intro: [ms(129, 150, { confidence: 0.99, submission_count: 13 })], credits: [ms(1289, null, { confidence: 0.99, submission_count: 8 })] } });
+    introdb(env, { 'tt0386676:S6E23': { intro: { start_sec: 97, end_sec: 117, confidence: 1, submission_count: 1 }, recap: null,
+        outro: { start_sec: 1290, end_sec: 1343, confidence: 1, submission_count: 1 }, post_credits: null } });
+    env.on('introhater.com/api/segments/tt0386676:6:23', { status: 200, body: [{ start: 97, end: 117, label: 'Intro', votes: 1, verified: true, reportCount: 0, seriesSkip: false }] }, { cors: '*' });
+    play(env, [{ title: 'Ep 23', season: 6, episode: 23, url: 'https://cdn.example/s6e23.mp4' }, { title: 'Ep 24', season: 6, episode: 24, url: 'https://cdn.example/s6e24.mp4' }], 0, { card: OFFICE });
+    await env.advance(300); env.T.loaded(1327); await env.advance(1500);
+    await env.playTo(1280, 1280.25);
+    assert.strictEqual(env.button(), null, 'на 21:20 (во время серии) кнопка пропуска титров не появляется');
+    assert.deepStrictEqual(J(env.log.events), [], 'перехода на следующую серию нет');
+    await env.playTo(1290.5, 1290.75);
+    assert.ok(env.button(), 'на 21:30.5 кнопка появляется с началом настоящих титров из IntroDB');
+});
+
 run('autoskip ' + PKG.version + ' — сценарии в плеере');

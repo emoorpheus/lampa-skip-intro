@@ -22,7 +22,7 @@
     var REF_MAX_RATIO = 1.6;                    // эталон не длиннее 160% длины файла
     var ANISKIP_MERGE_MAX = 120;                // с: макс. длина при склейке op + mixed-op / ed + mixed-ed
     var CHAPTER_RULES = [
-        { type: 'intro', re: /^(?:op|opening(?:\s+(?:credits|theme|song|titles))?|intro(?:duction)?|title\s+sequence|main\s+titles?|опенинг|заставка|вступление|интро|начальные\s+титры)(?:\s*\d{1,2})?(?:\s*[:\-\u2013\u2014]\s*.+)?$/i },
+        { type: 'intro', re: /^(?:op|opening(?:\s+(?:credits|theme|song|titles))?|intro(?:duction)?|title\s+sequence|main\s+titles?|опенинг|заставка|вступление|интро|начальные\s+титры)(?:\s*(?:&|and)\s*(?:title\s+sequence|main\s+titles?|opening(?:\s+(?:credits|theme|song|titles))?|credits|intro))?(?:\s*\d{1,2})?(?:\s*[:\-\u2013\u2014]\s*.+)?$/i },
         { type: 'credits', re: /^(?:ed|ending(?:\s+(?:credits|theme|song|titles))?|end(?:ing)?\s*credits?|credits|closing(?:\s+credits)?|outro|эндинг|титры|финальные\s+титры|конечные\s+титры)(?:\s*\d{1,2})?(?:\s*[:\-\u2013\u2014]\s*.+)?$/i },
         { type: 'preview', re: /^(?:preview|next\s+(?:episode|ep\.?|time)(?:\s+preview)?|yokoku|превью|анонс(?:\s+следующей\s+серии)?|следующая\s+серия|в\s+следующей\s+серии)$/i },
         { type: 'recap', re: /^(?:recap|previously(?:\s+on\b.*)?|ранее(?:\s+в\s+сериале.*)?|в\s+предыдущих\s+сериях|рекап)$/i }
@@ -482,7 +482,7 @@
         //  - для аниме (aniskip перед theintrodb) точный (!approx) Aniskip главнее шаблонного video без рекламы;
         //  - video без рекламы, противоречащий согласию >= 2 баз, тоже получает conflict: true.
         combine: function (records, order, level) {
-            var out = [], srcByType = {}, byType = {}, conflictByType = {}, no = {}, post = null, self = this;
+            var out = [], srcByType = {}, byType = {}, conflictByType = {}, no = {}, post = null, outvotedDb = {}, self = this;
             var checkTrust = level !== undefined && level !== null;
             records = records || {};
             var videoHasAd = false;
@@ -543,10 +543,15 @@
                 if (hasChapters && !hasVideo) { srcByType[type] = 'chapters'; return; }
 
                 // Кластеризация «твёрдых» баз
-                var dbOrder = [], clusters = [], i, j, k;
+                var dbOrder = [], dbOutvoted = [], clusters = [], i, j, k;
                 for (i = 0; i < order.length; i++) {
-                    if (contains(DB_SOURCES, order[i]) && ofType(order[i], type).length) dbOrder.push(order[i]);
+                    if (contains(DB_SOURCES, order[i]) && ofType(order[i], type).length) {
+                        if (type !== 'intro' && outvotedDb[order[i]]) dbOutvoted.push(order[i]);
+                        else dbOrder.push(order[i]);
+                    }
                 }
+                var nonOutvotedOrder = dbOrder.slice();
+                if (dbOutvoted.length) dbOrder = dbOrder.concat(dbOutvoted);
                 for (i = 0; i < dbOrder.length; i++) {
                     var sid = dbOrder[i], slist = ofType(sid, type);
                     var solid = slist.filter(isSolid);
@@ -583,6 +588,13 @@
                     }
                 }
 
+                if (type === 'intro' && clusters.length > 1 && winCluster && winVotes > dissentVotes) {
+                    for (i = 0; i < clusters.length; i++) {
+                        if (clusters[i] === winCluster) continue;
+                        for (j = 0; j < clusters[i].members.length; j++) outvotedDb[clusters[i].members[j].src] = true;
+                    }
+                }
+
                 var dbChoice = null;
                 if (clusters.length > 1 && winCluster) {
                     var winSrcs = [];
@@ -597,7 +609,7 @@
                         conflictByType[type] = { src: dm.src, start: dm.seg.start, end: dm.seg.end };
                     }
                 } else if (dbOrder.length) {
-                    dbChoice = bestInOrder(dbOrder, type);
+                    dbChoice = bestInOrder(type !== 'intro' && nonOutvotedOrder.length ? nonOutvotedOrder : dbOrder, type);
                 }
 
                 if (hasVideo) {
@@ -680,11 +692,10 @@
         },
 
         // ---------- Сдвиг таймкодов ----------
-        // auto: титры и превью привязываются к концу реального файла, если разница с эталоном 1,5 с … AUTO_SHIFT_MAX.
-        // Хвостовые сегменты (кончаются у конца эталонного файла) — всегда. Остальные титры и превью той же базы — только
-        // когда у неё есть хвостовой сегмент и файл длиннее эталона: если лишнее в файле стоит после титров, они начнутся
-        // позже настоящих, но фильм не пропустится. Если файл короче, недостающее может быть после титров (например, нет
-        // превью следующей серии) — тогда сдвиг назад срезал бы конец серии, поэтому такие титры не трогаем.
+        // auto: титры и превью привязываются к концу реального файла только вперёд, если файл длиннее эталона
+        // на 1,5 с … AUTO_SHIFT_MAX (например, лишние вставки/реклама в начале, как у «Железного человека»).
+        // Если файл короче эталона (d < 0), сдвиг назад не делаем (как mapSegment в Lampa): недостающие секунды
+        // почти всегда вырезаны из хвоста (логотипы студий, международные титры дубляжа), и сдвиг срезал бы концовку.
         // manual — ручной сдвиг сериала (с) для данных из баз
         applyShift: function (segments, duration, manual, auto) {
             if (!Array.isArray(segments)) return [];
@@ -700,7 +711,7 @@
                 var s = copyObject(seg), delta = 0, refDiff = 0;
                 if (auto && duration > 0 && seg.ref > 0 && endType(seg) && anchored[seg.src + '|' + seg.ref]) {
                     var d = duration - seg.ref;
-                    if (Math.abs(d) >= 1.5 && Math.abs(d) <= AUTO_SHIFT_MAX && (d > 0 || tail(seg))) delta = d;
+                    if (d >= 1.5 && d <= AUTO_SHIFT_MAX) delta = d;
                 }
                 if (!manual && duration > 0 && seg.ref > 0 && (seg.type === 'intro' || seg.type === 'recap')) {
                     var diff = duration - seg.ref;
